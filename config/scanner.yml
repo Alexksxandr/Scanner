@@ -1,0 +1,5 @@
+# scanner.yml
+scan:
+  max_depth: 10
+modules:
+  moodle_discovery: true
