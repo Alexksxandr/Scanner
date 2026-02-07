@@ -8,6 +8,7 @@ class Result:
     host: Optional[str] = None
     root: Optional[str] = None
     details: Dict[str, Any] = field(default_factory=dict)
+    moodle: Optional[Dict[str, Any]] = None
 
     def to_json(self) -> Dict[str, Any]:
         return {
@@ -15,4 +16,5 @@ class Result:
             "host": self.host,
             "root": self.root,
             "details": self.details or {},
+            "moodle": self.moodle or {},
         }
