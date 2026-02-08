@@ -4,6 +4,7 @@ from typing import Any, Dict
 from core.context import ScanContext
 from core.result import Result
 from modules.moodle_discovery.discovery import MoodleDiscovery
+from modules.moodle_inventory.plugins import MoodlePluginInventory
 
 logger = logging.getLogger("core.scanner_impl")
 
@@ -22,9 +23,24 @@ class Scanner:
 
         try:
             moodle_data: Dict[str, Any] = MoodleDiscovery.run(ctx)
+            # enrich each discovered instance with plugin inventory
+            instances = moodle_data.get("moodle", []) if isinstance(moodle_data, dict) else []
+            total_plugins = 0
+            for inst in instances:
+                try:
+                    root = inst.get("root")
+                    plugins = MoodlePluginInventory.inventory(root)
+                    inst["plugins"] = plugins
+                    count = len(plugins) if plugins else 0
+                    total_plugins += count
+                    logger.info(f"Found {count} plugin(s) in {root}")
+                except Exception as e:
+                    logger.info(f"Failed to inventory plugins for {inst.get('root')}: {e}")
+
             result.moodle = moodle_data
-            if moodle_data and moodle_data.get("moodle"):
-                logger.info(f"Moodle discovery found {len(moodle_data.get('moodle'))} instances")
+            if instances:
+                logger.info(f"Moodle discovery found {len(instances)} instances")
+                logger.info(f"Total plugins discovered: {total_plugins}")
             else:
                 logger.info("Moodle discovery found no instances")
         except Exception as e:
