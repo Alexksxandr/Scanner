@@ -16,27 +16,22 @@ class MoodleDiscovery:
         Returns a dict with key `moodle` containing a list of discovered instances:
           {"moodle": [ {"root": "...", "version": "...", "plugins": [], "wwwroot": "..."}, ... ] }
 
-        Heuristics:
-        - Search recursively for `config.php` and `version.php` files.
-        - Validate candidate by checking `$CFG->wwwroot` in `config.php` when present.
-        - Extract `$release` or `$version` from `version.php` when present.
+                Heuristics:
+                - Search recursively for `config.php` files only; `version.php` is only
+                    considered if it exists in the same directory as a `config.php`.
+                - Validate candidate by checking `$CFG->wwwroot` in `config.php` when present.
+                - Extract `$release` or `$version` from `version.php` when present in the same dir.
         """
         root = Path(ctx.root)
         instances: List[Dict[str, Any]] = []
 
-        # Соберите каталоги-кандидаты, содержащие config.php или version.php 
+        # Соберите каталоги-кандидаты, содержащие config.php (recursively).
         candidates = set()
         try:
             for cfg in root.rglob("config.php"):
                 candidates.add(cfg.parent)
         except Exception:
             logger.info("Error while scanning for config.php")
-
-        try:
-            for ver in root.rglob("version.php"):
-                candidates.add(ver.parent)
-        except Exception:
-            logger.info("Error while scanning for version.php")
 
         
         # Функция для извлечения wwwroot из config.php. Ищем строку вида $CFG->wwwroot = '...';
@@ -63,23 +58,28 @@ class MoodleDiscovery:
                 m = re.search(r'\$version\s*=\s*"([^"]+)"', txt)
             return m.group(1).strip() if m else None
 
-        # Проверка на валидность установки Moodle и извлечение данных. Если нет wwwroot и нет version.php, то это вряд ли валидная установка Moodle, пропускаем.
+        # Проверка на валидность установки Moodle и извлечение данных.
+        # Правило №1: считаем кандидатом только те каталоги, где рядом с config.php есть version.php.
+        # Правило №2: каталог должен содержать хотя бы 2 из характерных директорий Moodle (admin, lib, mod).
         for candidate in sorted(candidates):
             cfg_file = candidate / "config.php"
             ver_file = candidate / "version.php"
 
-            wwwroot = None
-            if cfg_file.exists():
-                wwwroot = extract_wwwroot(cfg_file)
-
-           
-            if not wwwroot and not ver_file.exists():
-                logger.info(f"Skipping {candidate}: missing wwwroot and version.php")
+            # Rule #1: require version.php next to config.php
+            if not ver_file.exists():
+                logger.info(f"Skipping {candidate}: version.php not found next to config.php")
                 continue
 
-            version = None
-            if ver_file.exists():
-                version = extract_version(ver_file)
+            # Rule #2: require at least 2 characteristic directories
+            characteristic = ["admin", "lib", "mod"]
+            found_dirs = sum(1 for d in characteristic if (candidate / d).is_dir())
+            if found_dirs < 2:
+                logger.info(f"Skipping {candidate}: only {found_dirs} characteristic dirs found")
+                continue
+
+            # Extract data
+            wwwroot = extract_wwwroot(cfg_file) if cfg_file.exists() else None
+            version = extract_version(ver_file)
 
             inst = {
                 "root": str(candidate),
