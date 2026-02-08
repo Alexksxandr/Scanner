@@ -1,30 +1,22 @@
 from pathlib import Path
-import re
+import json
 import logging
-from typing import List, Dict, Optional
+import re
+from typing import Dict, List, Optional
 
-logger = logging.getLogger("modules.moodle_inventory")
+from modules.moodle_inventory.moodle_plugins_source import MoodlePluginsSource
+
+logger = logging.getLogger("modules.moodle_inventory.inventory")
 
 
 class MoodlePluginInventory:
-    """Inventory Moodle plugins under a Moodle webroot.
+    """Build detailed plugin inventory using MoodlePluginsSource and version.php parsing.
 
-    Usage:
-        plugins = MoodlePluginInventory.inventory(moodle_root)
-    Returns a list of plugin dicts with fields: type, name, path, version, requires, component, maturity
+    Methods:
+        inventory(moodle_root: str) -> Dict[str, List[Dict]]
+
+    Returns dict with keys `core` and `contrib` listing plugin objects.
     """
-
-    # mapping plugin type -> relative path (glob root)
-    PLUGIN_PATHS = {
-        "mod": "mod",
-        "block": "blocks",
-        "local": "local",
-        "theme": "theme",
-        "auth": "auth",
-        "enrol": "enrol",
-        "tool": Path("admin") / "tool",
-        "report": "report",
-    }
 
     @staticmethod
     def _parse_version_file(version_path: Path) -> Dict[str, Optional[str]]:
@@ -49,47 +41,96 @@ class MoodlePluginInventory:
 
     @classmethod
     def inventory(cls, moodle_root: str) -> List[Dict[str, Optional[str]]]:
+        """Return a single list of plugin records. Classification is kept on each item.
+
+        Classification rules:
+          - if component listed in core.json -> "core"
+          - elif in contrib.json -> "additional"
+          - else -> "unknown"
+        """
         root = Path(moodle_root)
-        plugins: List[Dict[str, Optional[str]]] = []
+        src = MoodlePluginsSource(moodle_root)
+        # ensure data/plugins has latest lists
+        try:
+            src.fetch_all_three()
+        except Exception as e:
+            logger.info(f"MoodlePluginsSource.fetch_all_three failed: {e}")
 
-        if not root.exists() or not root.is_dir():
-            logger.info(f"Moodle root does not exist: {root}")
-            return plugins
+        data_dir = Path("data") / "plugins"
+        contrib_file = data_dir / "contrib.json"
+        core_file = data_dir / "core.json"
 
-        # Обход типов плагинов 
-        for ptype, rel in cls.PLUGIN_PATHS.items():
-            base = root / rel
-            if not base.exists() or not base.is_dir():
-                continue
+        contrib = []
+        core = []
+        try:
+            if contrib_file.exists():
+                contrib = json.loads(contrib_file.read_text(encoding="utf-8")).get("parsed", [])
+        except Exception:
+            contrib = []
+        try:
+            if core_file.exists():
+                core = json.loads(core_file.read_text(encoding="utf-8")).get("parsed", [])
+        except Exception:
+            core = []
 
-            # For tool plugins the layout is admin/tool/<name>
-            try:
-                # Обход плагинов каждого типа
-                for child in sorted(base.iterdir()):
-                    if not child.is_dir():
+        # Build mapping component -> version.php info by scanning filesystem
+        mapping: Dict[str, Dict[str, Optional[str]]] = {}
+        try:
+            for ver in root.rglob("version.php"):
+                # skip moodle root version.php
+                try:
+                    if ver.parent.resolve() == root.resolve():
                         continue
-
-                    # Для tool, child это plugin_dir
-                    plugin_dir = child
-
-                    # version.php should be inside plugin_dir
-                    # Парсинг version.php
-                    version_file = plugin_dir / "version.php"
-                    parsed = None
-                    if version_file.exists():
-                        parsed = cls._parse_version_file(version_file)
-
-                    plugin = {
-                        "type": ptype,
-                        "name": plugin_dir.name,
-                        "path": str(plugin_dir),
-                        "version": parsed.get("version") if parsed else None,
-                        "requires": parsed.get("requires") if parsed else None,
-                        "component": parsed.get("component") if parsed else None,
-                        "maturity": parsed.get("maturity") if parsed else None,
+                except Exception:
+                    pass
+                parsed = cls._parse_version_file(ver)
+                comp = parsed.get("component")
+                if comp:
+                    mapping[comp] = {
+                        "path": str(ver.parent),
+                        "version": parsed.get("version"),
+                        "requires": parsed.get("requires"),
+                        "component": comp,
+                        "maturity": parsed.get("maturity"),
                     }
-                    plugins.append(plugin)
-            except Exception:
-                logger.info(f"Failed to iterate plugin dir: {base}")
+        except Exception as e:
+            logger.info(f"Error scanning version.php: {e}")
 
-        return plugins
+        # combine components preserving priority: core over contrib
+        combined = []
+        seen = set()
+        for comp in (core + contrib):
+            if comp in seen:
+                continue
+            seen.add(comp)
+            combined.append(comp)
+
+        out: List[Dict[str, Optional[str]]] = []
+        for comp in combined:
+            info = mapping.get(comp)
+            classification = "core" if comp in core else ("additional" if comp in contrib else "unknown")
+            if info:
+                p = {
+                    "type": comp.split("_", 1)[0] if comp and "_" in comp else None,
+                    "name": comp.split("_", 1)[1] if comp and "_" in comp else (comp or None),
+                    "path": info.get("path"),
+                    "version": info.get("version"),
+                    "requires": info.get("requires"),
+                    "component": info.get("component"),
+                    "maturity": info.get("maturity"),
+                    "classification": classification,
+                }
+            else:
+                p = {
+                    "type": comp.split("_", 1)[0] if comp and "_" in comp else None,
+                    "name": comp.split("_", 1)[1] if comp and "_" in comp else (comp or None),
+                    "path": None,
+                    "version": None,
+                    "requires": None,
+                    "component": comp,
+                    "maturity": None,
+                    "classification": classification,
+                }
+            out.append(p)
+
+        return out
