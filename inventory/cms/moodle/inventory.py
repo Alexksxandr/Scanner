@@ -1,3 +1,13 @@
+"""Источник данных по плагинам Moodle.
+
+Этот модуль запускает штатный скрипт Moodle `admin/cli/uninstall_plugins.php`,
+чтобы получить списки плагинов (all/contrib/missing). Затем результаты сохраняются
+в `runtime/scans/*.json` и `runtime/scans/*.txt`.
+
+Дальше эти файлы читает `inventory/cms/moodle/plugins.py`, где уже строится
+инвентаризация плагинов и сопоставление с `version.php`.
+"""
+
 import json
 import logging
 import shlex
@@ -5,23 +15,24 @@ import subprocess
 from pathlib import Path
 from typing import Dict, List, Optional
 
-logger = logging.getLogger("modules.moodle_inventory.plugins_source")
+logger = logging.getLogger("inventory.cms.moodle.inventory")
 
 
 class MoodlePluginsSource:
-    """Run Moodle's uninstall_plugins.php to obtain plugin lists.
+    """Запускает uninstall_plugins.php и сохраняет списки плагинов.
 
-    Usage:
+    Пример:
         src = MoodlePluginsSource(moodle_root="/var/www/moodle")
         data = src.fetch_all_three()
 
-    The returned structure contains raw output and best-effort parsed lists.
+    Возвращаемая структура содержит сырой вывод (raw) и best-effort парсинг (parsed).
     """
 
-    def __init__(self, moodle_root: str, php_cmd: str = "php", script_rel: str = "admin/cli/uninstall_plugins.php", data_dir: str = "data/plugins"):
+    def __init__(self, moodle_root: str, php_cmd: str = "php", script_rel: str = "admin/cli/uninstall_plugins.php", data_dir: str = "runtime/scans"):
         self.moodle_root = Path(moodle_root)
         self.php_cmd = php_cmd
         self.script = self.moodle_root / script_rel
+        # Каталог, куда сохраняем результаты выполнения скрипта (по умолчанию runtime/scans).
         self.data_dir = Path(data_dir)
         self.data_dir.mkdir(parents=True, exist_ok=True)
 
@@ -42,10 +53,10 @@ class MoodlePluginsSource:
 
     @staticmethod
     def _parse_plugin_lines(text: Optional[str]) -> List[str]:
-        """Best-effort parse: extract plugin component names from script output.
+        """Best-effort парсер: вытаскивает компоненты плагинов из вывода скрипта.
 
-        This looks for tokens that resemble plugin components like 'mod_quiz' or 'local_myplugin'.
-        Returns unique list preserving order.
+        Ищет токены, похожие на компоненты Moodle, например `mod_quiz` или `local_myplugin`.
+        Возвращает уникальный список с сохранением порядка.
         """
         if not text:
             return []
@@ -55,9 +66,9 @@ class MoodlePluginsSource:
             line = line.strip()
             if not line:
                 continue
-            # take first whitespace-separated token
+            # Берём первый токен до пробела.
             token = line.split()[0].strip()
-            # strip surrounding punctuation
+            # Убираем обрамляющую пунктуацию и приводим к нижнему регистру.
             token = token.strip('"\'":;,()[]')
             token = token.lower()
             if not token:
@@ -114,7 +125,7 @@ class MoodlePluginsSource:
         missing_parsed = missingd.get("parsed") or []
 
         core = self.compute_core(all_parsed, contrib_parsed, missing_parsed)
-        # save core
+        # Сохраняем вычисленный список core-плагинов.
         self._save("core", None, core)
 
         return {

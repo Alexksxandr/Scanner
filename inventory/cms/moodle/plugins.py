@@ -4,20 +4,12 @@ import logging
 import re
 from typing import Dict, List, Optional
 
-from modules.moodle_inventory.moodle_plugins_source import MoodlePluginsSource
+from inventory.cms.moodle.inventory import MoodlePluginsSource
 
-logger = logging.getLogger("modules.moodle_inventory.inventory")
+logger = logging.getLogger("inventory.cms.moodle.plugins")
 
 
 class MoodlePluginInventory:
-    """Build detailed plugin inventory using MoodlePluginsSource and version.php parsing.
-
-    Methods:
-        inventory(moodle_root: str) -> Dict[str, List[Dict]]
-
-    Returns dict with keys `core` and `contrib` listing plugin objects.
-    """
-
     @staticmethod
     def _parse_version_file(version_path: Path) -> Dict[str, Optional[str]]:
         res = {"component": None, "version": None, "requires": None, "maturity": None}
@@ -41,22 +33,14 @@ class MoodlePluginInventory:
 
     @classmethod
     def inventory(cls, moodle_root: str) -> List[Dict[str, Optional[str]]]:
-        """Return a single list of plugin records. Classification is kept on each item.
-
-        Classification rules:
-          - if component listed in core.json -> "core"
-          - elif in contrib.json -> "additional"
-          - else -> "unknown"
-        """
         root = Path(moodle_root)
         src = MoodlePluginsSource(moodle_root)
-        # ensure data/plugins has latest lists
         try:
             src.fetch_all_three()
         except Exception as e:
             logger.info(f"MoodlePluginsSource.fetch_all_three failed: {e}")
 
-        data_dir = Path("data") / "plugins"
+        data_dir = Path("runtime") / "scans"
         contrib_file = data_dir / "contrib.json"
         core_file = data_dir / "core.json"
 
@@ -73,11 +57,9 @@ class MoodlePluginInventory:
         except Exception:
             core = []
 
-        # Build mapping component -> version.php info by scanning filesystem
         mapping: Dict[str, Dict[str, Optional[str]]] = {}
         try:
             for ver in root.rglob("version.php"):
-                # skip moodle root version.php
                 try:
                     if ver.parent.resolve() == root.resolve():
                         continue
@@ -96,7 +78,6 @@ class MoodlePluginInventory:
         except Exception as e:
             logger.info(f"Error scanning version.php: {e}")
 
-        # combine components preserving priority: core over contrib
         combined = []
         seen = set()
         for comp in (core + contrib):

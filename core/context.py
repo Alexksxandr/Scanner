@@ -8,3 +8,4 @@ class ScanContext:
     host: str
     root: Path
     config: Dict[str, Any]
+    config_path: Path

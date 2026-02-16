@@ -1,51 +1,39 @@
+"""CLI точка входа для запуска сканера.
+
+Задачи этого файла:
+- прочитать аргументы командной строки (--host/--root/--output)
+- загрузить конфиг из `config/scanner.yml`
+- собрать `ScanContext` и запустить сканер
+- сохранить результат (`Result`) в JSON-файл
+"""
+
+from __future__ import annotations
+
 import argparse
 import json
 import logging
-import sys
-from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict
-from core.result import Result
+
+from core.config_loader import load_config_yaml
 from core.context import ScanContext
+from core.models import Result
 from core.scanner import create_scanner
 
-# Логгер для CLI, отдельный от логгера внутри core.scanner, чтобы не мешать внутренним сообщениям реализации сканера. CLI логирует только высокоуровневые события и ошибки.
+# Логгер для CLI (отдельно от логгеров в core/*), чтобы разделять вывод по слоям.
 logger = logging.getLogger("scanner_cli")
 logging.basicConfig(level=logging.INFO, format="%(message)s")
 
-# загружаем конфиг из config/scanner.yml, если есть, иначе используем пустой словарь
-def load_config_yaml(path: Path) -> Dict[str, Any]:
-    if not path.exists():
-        logger.info(f"Config file not found at {path}, using empty config")
-        return {}
-    try:
-        import yaml
 
-        with path.open("r", encoding="utf-8") as f:
-            return yaml.safe_load(f) or {}
-    except Exception:
-        # Fallback: parse very simple key: value pairs
-        cfg: Dict[str, Any] = {}
-        with path.open("r", encoding="utf-8") as f:
-            for line in f:
-                line = line.strip()
-                if not line or line.startswith("#"):
-                    continue
-                if ":" in line:
-                    k, v = line.split(":", 1)
-                    cfg[k.strip()] = v.strip()
-        return cfg
-
-
-@dataclass
-class _LocalPlaceholder:
-    pass
-
-# Проверяем путь --output: если это директория, сохраняем результат в output/scan_result.json внутри нее, если это файл - сохраняем напрямую. Создаем родительские директории при необходимости.
 def ensure_output_path(p: Path) -> Path:
+    """Нормализует `--output`.
+
+    - Если `--output` указывает на директорию, сохраняем в `<dir>/scan_result.json`.
+    - Если `--output` указывает на файл, сохраняем прямо в него.
+    """
     if p.exists() and p.is_dir():
-        # create default filename
         return p / "scan_result.json"
+
     parent = p.parent
     if parent and not parent.exists():
         parent.mkdir(parents=True, exist_ok=True)
@@ -53,35 +41,33 @@ def ensure_output_path(p: Path) -> Path:
 
 
 def main(argv=None) -> int:
-    # Парсим аргументы командной строки
+    # Парсим аргументы командной строки.
     parser = argparse.ArgumentParser(description="Scanner CLI entry point")
     parser.add_argument("--host", required=True, help="Target host to scan")
     parser.add_argument("--root", required=True, help="Root path to scan")
-    parser.add_argument("--output", required=False, default="output/scan_result.json", help="Output file or directory for results")
+    parser.add_argument("--output", required=False, default="runtime/reports", help="Output file or directory for results")
     args = parser.parse_args(argv)
 
-    # Проверяем, что --root существует и является директорией
+    # Проверяем, что --root существует и это директория.
     root = Path(args.root).expanduser().resolve()
     if not root.exists() or not root.is_dir():
         logger.error(f"--root must be an existing directory: {root}")
         return 2
-    
-    # Проверяем и подготавливаем путь для сохранения результатов
-    output = Path(args.output).expanduser()
-    output = ensure_output_path(output)
 
-    # Загружаем конфиг для сканера из config/scanner.yml, если он есть
-    config_path = Path("config") / "scanner.yml"
+    # Подготавливаем путь для сохранения результата.
+    output = ensure_output_path(Path(args.output).expanduser())
+
+    # Загружаем конфиг сканера и сохраняем путь в контекст (его использует cms_registry).
+    config_path = (Path("config") / "scanner.yml").resolve()
     config = load_config_yaml(config_path)
 
-    # Создаем контекст для сканера
-    ctx = ScanContext(host=args.host, root=root, config=config)
+    # Собираем контекст для сканера и модулей.
+    ctx = ScanContext(host=args.host, root=root, config=config, config_path=config_path)
 
-    # Создание и запуск сканера
+    # Создаём сканер (реальный или заглушку) и запускаем.
     scanner = create_scanner()
 
-    # Prefer run(), fallback to scan()
-    result = None
+    # Предпочитаем run(), иначе пробуем scan() (если реализация сканера другая).
     try:
         if hasattr(scanner, "run"):
             result = scanner.run(ctx)
@@ -90,18 +76,17 @@ def main(argv=None) -> int:
         else:
             logger.error("Scanner has no run/scan method")
             return 4
-    except Exception as e:
-        logger.error(f"Scanner raised an exception: {e}")
+    except Exception as exc:
+        logger.error(f"Scanner raised an exception: {exc}")
         return 5
 
-    # Проверяем, что результат - это экземпляр core.result.Result
+    # Проверяем, что сканер вернул ожидаемый тип результата.
     if not isinstance(result, Result):
         logger.error("Scanner must return a core.result.Result instance")
         return 4
 
+    # Сохраняем результат в JSON.
     data = result.to_json()
-
-    # Save as JSON
     try:
         with output.open("w", encoding="utf-8") as fh:
             json.dump(data, fh, indent=2, ensure_ascii=False)

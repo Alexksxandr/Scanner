@@ -1,0 +1,1 @@
+# inventory.cms.moodle package
