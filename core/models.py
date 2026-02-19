@@ -169,9 +169,6 @@ class Result:
     cms_data: Dict[str, List[Instance]] = field(default_factory=dict)
     findings: List[Finding] = field(default_factory=list)
 
-    # Legacy-поле для обратной совместимости со старым форматом отчёта.
-    moodle: Optional[Dict[str, Any]] = None
-
     def to_json(self) -> Dict[str, Any]:
         return {
             "status": self.status,
@@ -180,7 +177,6 @@ class Result:
             "details": json_safe(self.details or {}),
             "cms_data": {k: [i.to_json() for i in v] for k, v in (self.cms_data or {}).items()},
             "findings": [f.to_json() for f in (self.findings or [])],
-            "moodle": self.moodle or {},
         }
 
 

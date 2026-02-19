@@ -43,14 +43,15 @@ def load_config_yaml(path: Path) -> Dict[str, Any]:
 def _load_config_yaml_fallback(path: Path) -> Dict[str, Any]:
     """Очень упрощённый парсер конфига без PyYAML.
 
-    Поддерживает только формат:
-    cms:
-      enabled:
-        - some.package.module:ClassName
+    Поддерживает ограниченный поднабор YAML, который нам нужен сейчас:
+    - cms.enabled: список строк `module:ClassName`
+    - analyzers.enabled: список строк `module:ClassName`
     """
-    enabled: list[str] = []
-    in_cms = False
-    in_enabled = False
+    cms_enabled: list[str] = []
+    analyzers_enabled: list[str] = []
+
+    section: str | None = None
+    current_list: str | None = None
 
     try:
         for raw in path.read_text(encoding="utf-8", errors="ignore").splitlines():
@@ -63,24 +64,36 @@ def _load_config_yaml_fallback(path: Path) -> Dict[str, Any]:
             content = line.strip()
 
             if indent == 0:
-                in_cms = content.startswith("cms:")
-                in_enabled = False
+                if content.startswith("cms:"):
+                    section = "cms"
+                elif content.startswith("analyzers:"):
+                    section = "analyzers"
+                else:
+                    section = None
+                current_list = None
                 continue
 
-            if in_cms and content.startswith("enabled:"):
-                in_enabled = True
+            if section and content.startswith("enabled:"):
+                current_list = "enabled"
                 continue
 
-            if in_enabled and content.startswith("- "):
+            if current_list == "enabled" and content.startswith("- "):
                 item = content[2:].strip()
                 if item:
-                    enabled.append(item)
+                    if section == "cms":
+                        cms_enabled.append(item)
+                    elif section == "analyzers":
+                        analyzers_enabled.append(item)
 
-        return {"cms": {"enabled": enabled}} if enabled else {}
+        out: Dict[str, Any] = {}
+        if cms_enabled:
+            out.setdefault("cms", {})["enabled"] = cms_enabled
+        if analyzers_enabled:
+            out.setdefault("analyzers", {})["enabled"] = analyzers_enabled
+        return out
     except Exception as exc:
         logger.error(f"Fallback config parse failed for {path}: {exc}")
         return {}
 
 
 __all__ = ["load_config_yaml"]
-

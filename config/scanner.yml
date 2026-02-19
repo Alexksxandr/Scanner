@@ -3,3 +3,9 @@ cms:
   enabled:
     - inventory.cms.moodle.module:MoodleModule
     # - inventory.cms.wordpress.module:WordPressModule
+
+analyzers:
+  enabled:
+    - analyzers.suspicious_files:SuspiciousFilesAnalyzer
+    # Для проверки агрегации падений можно временно продублировать строку выше:
+    # - analyzers.failing:FailingAnalyzer

@@ -1,9 +1,10 @@
 import logging
-from typing import Dict, List
+from typing import Any, Dict, List
 
 from core.context import ScanContext
-from core.models import Instance, Result
+from core.models import Finding, Instance, Result
 from discovery import cms_registry
+from analyzers import registry as analyzer_registry
 
 logger = logging.getLogger("core.engine")
 
@@ -15,7 +16,7 @@ class Scanner:
     - берёт список CMS-модулей из `discovery.cms_registry`
     - для каждого модуля запускает `discover()` (поиск инстансов CMS)
     - затем для каждого найденного инстанса запускает `inventory()` (сбор компонентов/плагинов)
-    - складывает результат в `Result.cms_data` (и, для совместимости, в `Result.moodle`)
+    - складывает результат в `Result.cms_data`
     """
 
     def run(self, ctx: ScanContext) -> Result:
@@ -51,11 +52,57 @@ class Scanner:
 
                 cms_map[module_key] = instances
 
-            # Универсальная структура результата: `cms_data`; поле `moodle` оставляем для совместимости
+            # Универсальная структура результата: `cms_data`
             result.cms_data = cms_map
-            if "moodle" in cms_map:
-                # legacy-формат: как раньше, список dict-ов внутри {"moodle": [...]}
-                result.moodle = {"moodle": [i.to_json() for i in cms_map.get("moodle", [])]}
+
+            # Запускаем analyzers после inventory. Ошибка одного analyzer-а не валит весь скан.
+            try:
+                analyzers = analyzer_registry.get_analyzers(ctx)
+            except Exception as e:
+                logger.warning(f"Failed to load analyzers: {e}")
+                analyzers = []
+
+            analyzer_failures: Dict[str, Dict[str, Any]] = {}
+
+            for analyzer in analyzers:
+                analyzer_name = analyzer.__class__.__name__
+                analyzer_id = f"{analyzer.__class__.__module__}.{analyzer.__class__.__name__}"
+                try:
+                    new_findings = analyzer.run(ctx, result)
+                    if new_findings:
+                        result.findings.extend(new_findings)
+                except Exception as e:
+                    logger.warning(f"Analyzer {analyzer_name} failed: {e}")
+
+                    entry = analyzer_failures.get(analyzer_id)
+                    if entry is None:
+                        entry = {"count": 0, "examples": [], "last_error": None}
+                        analyzer_failures[analyzer_id] = entry
+
+                    entry["count"] = int(entry.get("count", 0)) + 1
+                    error_msg = f"{type(e).__name__}: {e}"
+                    entry["last_error"] = error_msg
+                    examples = entry.get("examples")
+                    if isinstance(examples, list) and len(examples) < 5:
+                        if error_msg not in examples:
+                            examples.append(error_msg)
+
+            for analyzer_id, info in analyzer_failures.items():
+                result.findings.append(
+                    Finding(
+                        id="CORE-ANALYZER-FAILED",
+                        kind="error",
+                        message=f"Analyzer {analyzer_id} failed",
+                        severity="medium",
+                        instance_root=str(ctx.root),
+                        metadata={
+                            "analyzer": analyzer_id,
+                            "count": info.get("count", 0),
+                            "examples": info.get("examples", []),
+                            "last_error": info.get("last_error"),
+                        },
+                    )
+                )
 
             if cms_map:
                 tot_instances = sum(len(v) for v in cms_map.values())
