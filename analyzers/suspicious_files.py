@@ -1,4 +1,4 @@
-from __future__ import annotations
+﻿from __future__ import annotations
 
 import os
 from collections import Counter
@@ -12,29 +12,28 @@ from core.models import Finding, Result
 
 @dataclass(frozen=True)
 class _ScanLimits:
-    max_files_scanned: int
-    max_depth: int
-    max_bulk_findings: int
+    # Оставляем только лимиты для формирования summary,
+    # чтобы не раздувать метаданные отчёта.
     max_examples: int
     max_top_extensions: int
     max_top_directories: int
 
 
 def _get_limits(ctx: ScanContext) -> _ScanLimits:
+    # Читаем настройки анализатора из общего конфига.
+    # Если секция отсутствует/некорректна - используем дефолты.
     cfg: Dict[str, Any] = {}
     if isinstance(ctx.config, dict):
         cfg = (ctx.config.get("analyzers", {}) or {}).get("suspicious_files", {}) or {}
 
     def _int(key: str, default: int) -> int:
+        # Безопасное преобразование к int: неверное значение не ломает запуск.
         try:
             return int(cfg.get(key, default))
         except Exception:
             return default
 
     return _ScanLimits(
-        max_files_scanned=_int("max_files_scanned", 25_000),
-        max_depth=_int("max_depth", 25),
-        max_bulk_findings=_int("max_bulk_findings", 50),
         max_examples=_int("max_examples", 20),
         max_top_extensions=_int("max_top_extensions", 10),
         max_top_directories=_int("max_top_directories", 10),
@@ -42,6 +41,8 @@ def _get_limits(ctx: ScanContext) -> _ScanLimits:
 
 
 def _iter_instances(result: Result) -> Iterable[Any]:
+    # result.cms_data обычно содержит список инстансов по каждому CMS.
+    # Обходим их единообразно, игнорируя пустые значения.
     for instances in (result.cms_data or {}).values():
         if not instances:
             continue
@@ -50,6 +51,8 @@ def _iter_instances(result: Result) -> Iterable[Any]:
 
 
 def _safe_relpath(path: Path, root: Path) -> str:
+    # Пытаемся вернуть относительный путь для удобного вывода.
+    # Если не получилось, возвращаем исходный (абсолютный/как есть).
     try:
         return str(path.relative_to(root))
     except Exception:
@@ -57,12 +60,15 @@ def _safe_relpath(path: Path, root: Path) -> str:
 
 
 def _top_dir(rel_path: str) -> str:
+    # Верхнеуровневая директория нужна для агрегации статистики в summary.
     parts = rel_path.replace("\\", "/").split("/")
     parts = [p for p in parts if p]
     return parts[0] if parts else "."
 
 
 def _file_ext(name: str) -> str:
+    # Стандартный Path.suffix не видит "составные" расширения архивов,
+    # поэтому обрабатываем их вручную.
     n = name.lower()
     if n.endswith(".tar.gz"):
         return ".tar.gz"
@@ -76,6 +82,8 @@ def _file_ext(name: str) -> str:
 
 
 def _exclude_dirnames(dirnames: List[str]) -> None:
+    # Исключаем заведомо тяжёлые или нерелевантные директории,
+    # чтобы ускорить обход и снизить шум в находках.
     excluded = {
         ".git",
         "__pycache__",
@@ -92,6 +100,8 @@ def _exclude_dirnames(dirnames: List[str]) -> None:
 
 
 def _critical_match(filename: str) -> Optional[Tuple[str, str]]:
+    # Критичные паттерны: потенциальная утечка секретов/конфигов/баз.
+    # По ним создаются отдельные Finding с повышенной важностью.
     n = filename.lower()
 
     if n == ".env" or n.startswith(".env."):
@@ -100,13 +110,12 @@ def _critical_match(filename: str) -> Optional[Tuple[str, str]]:
     if n in {"config.php.bak", "config.php~", "wp-config.php~", "wp-config.php.bak"}:
         return ("SUSPICIOUS-CONFIG-BACKUP", "high")
 
-    if n.endswith(".sql") or n in {"dump.sql", "backup.sql", "db.sql"}:
-        return ("SUSPICIOUS-SQL-DUMP", "high")
-
     return None
 
 
 def _bulk_match(filename: str) -> Optional[Tuple[str, str]]:
+    # Массовые паттерны: чаще всего "технический мусор" или артефакты,
+    # которые важны в сумме, но не всегда критичны по одному файлу.
     n = filename.lower()
     ext = _file_ext(n)
 
@@ -122,13 +131,42 @@ def _bulk_match(filename: str) -> Optional[Tuple[str, str]]:
     return None
 
 
+def _should_ignore_bulk_by_path(rel_path: str) -> bool:
+    # Allowlist: в тестовых/фикстурных путях bulk-артефакты обычно нормальны.
+    parts = [p for p in rel_path.replace("\\", "/").lower().split("/") if p]
+    return any(part in {"tests", "fixtures"} for part in parts)
+
+
+def _sql_dump_like_match(filename: str, rel_path: str) -> Optional[Tuple[str, str]]:
+    # .sql считаем критичным только если файл/путь похож на дамп.
+    # Отдельно игнорируем .sql внутри lib/.
+    n = filename.lower()
+    if not n.endswith(".sql"):
+        return None
+
+    parts = [p for p in rel_path.replace("\\", "/").lower().split("/") if p]
+    if "lib" in parts:
+        return None
+
+    dump_like_names = {"dump.sql", "backup.sql", "db.sql", "database.sql", "sql_dump.sql"}
+    dump_like_name_tokens = {"dump", "backup", "export", "snapshot"}
+    dump_like_path_tokens = {"dump", "dumps", "backup", "backups", "sql-dumps", "db-dumps"}
+
+    if n in dump_like_names:
+        return ("SUSPICIOUS-SQL-DUMP", "high")
+    if any(token in n for token in dump_like_name_tokens):
+        return ("SUSPICIOUS-SQL-DUMP", "high")
+    if any(part in dump_like_path_tokens for part in parts):
+        return ("SUSPICIOUS-SQL-DUMP", "high")
+    return None
+
+
 class SuspiciousFilesAnalyzer:
-    """Ищет "подозрительные" файлы внутри установок CMS.
+    """Ищет подозрительные файлы внутри установок CMS.
 
     - использует реальные инстансы из `result.cms_data`
-    - выдаёт отдельные Finding для критичных совпадений
+    - создаёт отдельные Finding для критичных совпадений
     - массовые совпадения агрегирует в summary
-    - ограничивает стоимость поиска (лимиты, пропуск тяжёлых директорий)
     """
 
     def run(self, ctx: ScanContext, result: Result) -> List[Finding]:
@@ -139,16 +177,20 @@ class SuspiciousFilesAnalyzer:
             cms_name = getattr(inst, "cms_name", None) or "CMS"
             prefix = str(cms_name).upper()
 
+            # Каждый инстанс должен указывать корневую директорию установки.
             root_str = getattr(inst, "root_path", None)
             if not root_str or not str(root_str).strip():
                 continue
-            # resolve() на Windows может упасть на проблемных путях/правам,
+
+            # resolve() на Windows может падать на проблемных путях/правах,
             # поэтому делаем best-effort нормализацию с fallback.
             try:
                 inst_root = Path(str(root_str)).expanduser().resolve(strict=False)
             except Exception:
                 inst_root = Path(str(root_str)).expanduser()
+
             if not inst_root.exists() or not inst_root.is_dir():
+                # Некорректный root_path фиксируем отдельной мягкой ошибкой.
                 findings.append(
                     Finding(
                         id=f"{prefix}-SUSPICIOUS-INSTANCE-ROOT-INVALID",
@@ -163,10 +205,8 @@ class SuspiciousFilesAnalyzer:
 
             seen_paths: set[str] = set()
 
-            scanned_files = 0
-            truncated_scan = False
-
-            # Если внутри CMS-установки обнаружена директория .git — это часто признак утечки/неправильной публикации.
+            # Если внутри CMS-установки обнаружена директория .git -
+            # это часто признак утечки/неправильной публикации.
             git_dir = inst_root / ".git"
             if git_dir.exists() and git_dir.is_dir():
                 findings.append(
@@ -181,34 +221,22 @@ class SuspiciousFilesAnalyzer:
                 )
 
             bulk_total = 0
-            bulk_details_added = 0
             by_ext: Counter[str] = Counter()
             by_topdir: Counter[str] = Counter()
             examples: List[str] = []
 
+            # topdown=True позволяет "обрезать" ветки, меняя dirnames на месте.
             for dirpath, dirnames, filenames in os.walk(inst_root, topdown=True, followlinks=False):
                 _exclude_dirnames(dirnames)
 
-                # Ограничение глубины.
-                try:
-                    rel_dir = Path(dirpath).relative_to(inst_root)
-                    depth = len(rel_dir.parts)
-                except Exception:
-                    depth = 0
-                if depth >= limits.max_depth:
-                    dirnames[:] = []
-
                 for fname in filenames:
-                    scanned_files += 1
-                    if scanned_files > limits.max_files_scanned:
-                        truncated_scan = True
-                        break
-
                     full_path = Path(dirpath) / fname
                     try:
                         norm_path = str(full_path.resolve())
                     except Exception:
                         norm_path = str(full_path)
+
+                    # Защита от дублей (например, из-за хитрых путей/ссылок).
                     if norm_path in seen_paths:
                         continue
 
@@ -228,23 +256,13 @@ class SuspiciousFilesAnalyzer:
                         )
                         continue
 
-                    bulk = _bulk_match(fname)
-                    if not bulk:
-                        continue
-
-                    seen_paths.add(norm_path)
-                    bulk_total += 1
-
                     rel_path = _safe_relpath(full_path, inst_root)
-                    ext = _file_ext(fname) or "<none>"
-                    by_ext[ext] += 1
-                    by_topdir[_top_dir(rel_path)] += 1
 
-                    if len(examples) < limits.max_examples:
-                        examples.append(rel_path)
-
-                    if bulk_details_added < limits.max_bulk_findings:
-                        rule_suffix, sev = bulk
+                    # .sql - критичный только в dump-like сценариях.
+                    sql_crit = _sql_dump_like_match(fname, rel_path)
+                    if sql_crit:
+                        rule_suffix, sev = sql_crit
+                        seen_paths.add(norm_path)
                         findings.append(
                             Finding(
                                 id=f"{prefix}-{rule_suffix}",
@@ -255,13 +273,40 @@ class SuspiciousFilesAnalyzer:
                                 evidence={"path": norm_path},
                             )
                         )
-                        bulk_details_added += 1
+                        continue
 
-                if truncated_scan:
-                    break
+                    bulk = _bulk_match(fname)
+                    if not bulk:
+                        continue
 
-            detail_truncated = bulk_total > bulk_details_added
-            if bulk_total > 0 and (detail_truncated or truncated_scan):
+                    if _should_ignore_bulk_by_path(rel_path):
+                        continue
+
+                    seen_paths.add(norm_path)
+                    bulk_total += 1
+
+                    # Сбор агрегированной статистики для summary.
+                    ext = _file_ext(fname) or "<none>"
+                    by_ext[ext] += 1
+                    by_topdir[_top_dir(rel_path)] += 1
+
+                    if len(examples) < limits.max_examples:
+                        examples.append(rel_path)
+
+                    rule_suffix, sev = bulk
+                    findings.append(
+                        Finding(
+                            id=f"{prefix}-{rule_suffix}",
+                            kind="suspicious",
+                            message=f"Suspicious file found: {fname}",
+                            severity=sev,
+                            instance_root=str(inst_root),
+                            evidence={"path": norm_path},
+                        )
+                    )
+
+            # Сводка по массовым совпадениям для удобной аналитики.
+            if bulk_total > 0:
                 findings.append(
                     Finding(
                         id=f"{prefix}-SUSPICIOUS-FILES-SUMMARY",
@@ -274,15 +319,7 @@ class SuspiciousFilesAnalyzer:
                             "by_extension": dict(by_ext.most_common(limits.max_top_extensions)),
                             "top_directories": dict(by_topdir.most_common(limits.max_top_directories)),
                             "examples": examples[: limits.max_examples],
-                            "limits": {
-                                "max_files_scanned": limits.max_files_scanned,
-                                "max_depth": limits.max_depth,
-                                "max_bulk_findings": limits.max_bulk_findings,
-                                "max_examples": limits.max_examples,
-                            },
-                            "truncated": bool(truncated_scan or detail_truncated),
-                            "truncated_scan": bool(truncated_scan),
-                            "truncated_details": bool(detail_truncated),
+                            "limits": {"max_examples": limits.max_examples},
                         },
                     )
                 )
