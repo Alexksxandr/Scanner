@@ -19,7 +19,16 @@ class _ScanLimits:
     max_top_directories: int
 
 
-def _get_limits(ctx: ScanContext) -> _ScanLimits:
+@dataclass(frozen=True)
+class _AnalyzerConfig:
+    limits: _ScanLimits
+    excluded_dirs: frozenset[str]
+
+
+_DEFAULT_EXCLUDED_DIRS: frozenset[str] = frozenset({".git", "__pycache__", ".venv", "venv"})
+
+
+def _get_analyzer_cfg(ctx: ScanContext) -> _AnalyzerConfig:
     # Читаем настройки анализатора из общего конфига.
     # Если секция отсутствует/некорректна - используем дефолты.
     cfg: Dict[str, Any] = {}
@@ -33,10 +42,43 @@ def _get_limits(ctx: ScanContext) -> _ScanLimits:
         except Exception:
             return default
 
-    return _ScanLimits(
+    def _bool(key: str, default: bool) -> bool:
+        raw = cfg.get(key, default)
+        if isinstance(raw, bool):
+            return raw
+        if isinstance(raw, (int, float)):
+            return bool(raw)
+        if isinstance(raw, str):
+            value = raw.strip().lower()
+            if value in {"1", "true", "yes", "on"}:
+                return True
+            if value in {"0", "false", "no", "off"}:
+                return False
+        return default
+
+    limits = _ScanLimits(
         max_examples=_int("max_examples", 20),
         max_top_extensions=_int("max_top_extensions", 10),
         max_top_directories=_int("max_top_directories", 10),
+    )
+
+    use_default_excluded_dirs = _bool("use_default_exclude_directories", True)
+
+    raw_excluded_dirs = cfg.get("exclude_directories", [])
+    if not isinstance(raw_excluded_dirs, list):
+        raw_excluded_dirs = []
+
+    custom_excluded_dirs = frozenset(
+        str(item).strip() for item in raw_excluded_dirs if str(item).strip()
+    )
+
+    excluded_dirs = custom_excluded_dirs
+    if use_default_excluded_dirs:
+        excluded_dirs = _DEFAULT_EXCLUDED_DIRS | custom_excluded_dirs
+
+    return _AnalyzerConfig(
+        limits=limits,
+        excluded_dirs=excluded_dirs,
     )
 
 
@@ -63,7 +105,9 @@ def _top_dir(rel_path: str) -> str:
     # Верхнеуровневая директория нужна для агрегации статистики в summary.
     parts = rel_path.replace("\\", "/").split("/")
     parts = [p for p in parts if p]
-    return parts[0] if parts else "."
+    if not parts or len(parts) == 1:
+        return "<root>"
+    return parts[0]
 
 
 def _file_ext(name: str) -> str:
@@ -81,21 +125,8 @@ def _file_ext(name: str) -> str:
     return Path(n).suffix or ""
 
 
-def _exclude_dirnames(dirnames: List[str]) -> None:
-    # Исключаем заведомо тяжёлые или нерелевантные директории,
-    # чтобы ускорить обход и снизить шум в находках.
-    excluded = {
-        ".git",
-        "__pycache__",
-        ".venv",
-        "venv",
-        "node_modules",
-        "vendor",
-        "cache",
-        "tmp",
-        "temp",
-        "moodledata",
-    }
+def _exclude_dirnames(dirnames: List[str], excluded: frozenset[str]) -> None:
+    # Исключаем директории из настроек анализатора.
     dirnames[:] = [d for d in dirnames if d not in excluded]
 
 
@@ -170,7 +201,8 @@ class SuspiciousFilesAnalyzer:
     """
 
     def run(self, ctx: ScanContext, result: Result) -> List[Finding]:
-        limits = _get_limits(ctx)
+        analyzer_cfg = _get_analyzer_cfg(ctx)
+        limits = analyzer_cfg.limits
         findings: List[Finding] = []
 
         for inst in _iter_instances(result):
@@ -227,7 +259,7 @@ class SuspiciousFilesAnalyzer:
 
             # topdown=True позволяет "обрезать" ветки, меняя dirnames на месте.
             for dirpath, dirnames, filenames in os.walk(inst_root, topdown=True, followlinks=False):
-                _exclude_dirnames(dirnames)
+                _exclude_dirnames(dirnames, analyzer_cfg.excluded_dirs)
 
                 for fname in filenames:
                     full_path = Path(dirpath) / fname

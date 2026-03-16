@@ -7,5 +7,12 @@ cms:
 analyzers:
   enabled:
     - analyzers.suspicious_files:SuspiciousFilesAnalyzer
-    # Для проверки агрегации падений можно временно продублировать строку выше:
+    # Для проверки агрегации падений можно временно продублировать строку ниже:
     # - analyzers.failing:FailingAnalyzer
+
+  suspicious_files:
+    max_examples: 20
+    max_top_extensions: 10
+    max_top_directories: 10
+    use_default_exclude_directories: true
+    exclude_directories: []

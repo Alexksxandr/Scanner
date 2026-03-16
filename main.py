@@ -25,6 +25,7 @@ from core.exceptions import (
 )
 from core.models import Result
 from core.scanner import create_scanner
+from reporting.json_report import build_json_report
 
 # Логгер для CLI (отдельно от логгеров в core/*), чтобы разделять вывод по слоям.
 logger = logging.getLogger("scanner_cli")
@@ -128,9 +129,9 @@ def main(argv=None) -> int:
 
     # Сохраняем результат в JSON.
     try:
-        data = result.to_json()
+        data = build_json_report(result)
     except Exception as exc:
-        err = ScannerContractError("Result.to_json() failed", cause=exc)
+        err = ScannerContractError("build_json_report(result) failed", cause=exc)
         logger.error(str(err))
         return err.exit_code
 

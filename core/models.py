@@ -27,6 +27,12 @@ class Component:
     version: Optional[str]
     # Путь до компонента (если известен). Может быть строкой или Path — сериализация безопасна.
     path: Optional[Any]
+    # Дополнительные атрибуты компонента, которые важны для аналитики и не должны теряться
+    # при переходе из inventory-слоя в итоговый Result.
+    requires: Optional[str] = None
+    component: Optional[str] = None
+    maturity: Optional[str] = None
+    classification: Optional[str] = None
 
     def to_json(self) -> Dict[str, Any]:
         return {
@@ -34,6 +40,10 @@ class Component:
             "name": self.name,
             "version": self.version,
             "path": json_safe(self.path),
+            "requires": self.requires,
+            "component": self.component,
+            "maturity": self.maturity,
+            "classification": self.classification,
         }
 
 

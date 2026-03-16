@@ -53,6 +53,10 @@ class MoodleModule:
                 name=item.get("name"),
                 version=item.get("version"),
                 path=item.get("path"),
+                requires=item.get("requires"),
+                component=item.get("component"),
+                maturity=item.get("maturity"),
+                classification=item.get("classification"),
             )
             comps.append(comp)
 
