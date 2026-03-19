@@ -7,6 +7,7 @@ cms:
 analyzers:
   enabled:
     - analyzers.suspicious_files:SuspiciousFilesAnalyzer
+    - analyzers.file_permissions:FilePermissionsAnalyzer
     # Для проверки агрегации падений можно временно продублировать строку ниже:
     # - analyzers.failing:FailingAnalyzer
 
