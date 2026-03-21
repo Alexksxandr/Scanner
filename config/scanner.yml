@@ -17,3 +17,8 @@ analyzers:
     max_top_directories: 10
     use_default_exclude_directories: true
     exclude_directories: []
+
+  file_permissions:
+    max_examples: 5
+    use_default_exclude_directories: true
+    exclude_directories: []

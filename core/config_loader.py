@@ -64,10 +64,12 @@ def _load_config_yaml_fallback(path: Path) -> Dict[str, Any]:
     - cms.enabled: список строк `module:ClassName`
     - analyzers.enabled: список строк `module:ClassName`
     - analyzers.suspicious_files.*: scalar-поля и exclude_directories
+    - analyzers.file_permissions.*: scalar-поля и exclude_directories
     """
     cms_enabled: list[str] = []
     analyzers_enabled: list[str] = []
     suspicious_files_cfg: Dict[str, Any] = {}
+    file_permissions_cfg: Dict[str, Any] = {}
 
     section: str | None = None
     current_list: str | None = None
@@ -109,6 +111,10 @@ def _load_config_yaml_fallback(path: Path) -> Dict[str, Any]:
                 current_subsection = "suspicious_files"
                 current_subsection_list = None
                 continue
+            if section == "analyzers" and indent == 2 and content.startswith("file_permissions:"):
+                current_subsection = "file_permissions"
+                current_subsection_list = None
+                continue
 
             if current_list == "enabled" and content.startswith("- "):
                 item = content[2:].strip()
@@ -119,12 +125,13 @@ def _load_config_yaml_fallback(path: Path) -> Dict[str, Any]:
                         analyzers_enabled.append(item)
                 continue
 
-            if section == "analyzers" and current_subsection == "suspicious_files" and indent == 4:
+            if section == "analyzers" and current_subsection in {"suspicious_files", "file_permissions"} and indent == 4:
+                subsection_cfg = suspicious_files_cfg if current_subsection == "suspicious_files" else file_permissions_cfg
                 if content.endswith(":"):
                     key = content[:-1].strip()
                     if key == "exclude_directories":
                         current_subsection_list = key
-                        suspicious_files_cfg.setdefault(key, [])
+                        subsection_cfg.setdefault(key, [])
                     else:
                         current_subsection_list = None
                     continue
@@ -137,22 +144,23 @@ def _load_config_yaml_fallback(path: Path) -> Dict[str, Any]:
                 if key and value:
                     if key == "exclude_directories":
                         parsed_list = _parse_inline_yaml_list(value)
-                        suspicious_files_cfg[key] = parsed_list if parsed_list is not None else value
+                        subsection_cfg[key] = parsed_list if parsed_list is not None else value
                     else:
-                        suspicious_files_cfg[key] = value
+                        subsection_cfg[key] = value
                 current_subsection_list = None
                 continue
 
             if (
                 section == "analyzers"
-                and current_subsection == "suspicious_files"
+                and current_subsection in {"suspicious_files", "file_permissions"}
                 and current_subsection_list == "exclude_directories"
                 and indent >= 6
                 and content.startswith("- ")
             ):
                 item = content[2:].strip()
                 if item:
-                    suspicious_files_cfg.setdefault("exclude_directories", []).append(item)
+                    subsection_cfg = suspicious_files_cfg if current_subsection == "suspicious_files" else file_permissions_cfg
+                    subsection_cfg.setdefault("exclude_directories", []).append(item)
 
         out: Dict[str, Any] = {}
         if cms_enabled:
@@ -161,6 +169,8 @@ def _load_config_yaml_fallback(path: Path) -> Dict[str, Any]:
             out.setdefault("analyzers", {})["enabled"] = analyzers_enabled
         if suspicious_files_cfg:
             out.setdefault("analyzers", {})["suspicious_files"] = suspicious_files_cfg
+        if file_permissions_cfg:
+            out.setdefault("analyzers", {})["file_permissions"] = file_permissions_cfg
         return out
     except Exception as exc:
         logger.error(f"Fallback config parse failed for {path}: {exc}")
