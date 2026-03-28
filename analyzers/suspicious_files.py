@@ -27,6 +27,15 @@ class _AnalyzerConfig:
 
 _DEFAULT_EXCLUDED_DIRS: frozenset[str] = frozenset({".git", "__pycache__", ".venv", "venv"})
 
+_WEB_EXPOSURE_RULE_METADATA: Dict[str, Dict[str, str]] = {
+    "SUSPICIOUS-ENV-FILE": {"rule": "env", "file_kind": "env"},
+    "SUSPICIOUS-CONFIG-BACKUP": {"rule": "config_backup", "file_kind": "config_backup"},
+    "SUSPICIOUS-SQL-DUMP": {"rule": "sql_dump", "file_kind": "sql_dump"},
+    "SUSPICIOUS-ARCHIVE-FILE": {"rule": "archive", "file_kind": "archive"},
+    "SUSPICIOUS-BACKUP-ARTIFACT": {"rule": "backup_artifact", "file_kind": "backup_artifact"},
+    "SUSPICIOUS-LOG-FILE": {"rule": "log", "file_kind": "log"},
+}
+
 
 def _get_analyzer_cfg(ctx: ScanContext) -> _AnalyzerConfig:
     # Читаем настройки анализатора из общего конфига.
@@ -128,6 +137,12 @@ def _file_ext(name: str) -> str:
 def _exclude_dirnames(dirnames: List[str], excluded: frozenset[str]) -> None:
     # Исключаем директории из настроек анализатора.
     dirnames[:] = [d for d in dirnames if d not in excluded]
+
+
+def _finding_metadata_for_rule(rule_suffix: str, rel_path: str) -> Dict[str, str]:
+    metadata = dict(_WEB_EXPOSURE_RULE_METADATA.get(rule_suffix, {}))
+    metadata["relative_path"] = rel_path
+    return metadata
 
 
 def _critical_match(filename: str) -> Optional[Tuple[str, str]]:
@@ -275,6 +290,7 @@ class SuspiciousFilesAnalyzer:
                     crit = _critical_match(fname)
                     if crit:
                         rule_suffix, sev = crit
+                        rel_path = _safe_relpath(full_path, inst_root)
                         seen_paths.add(norm_path)
                         findings.append(
                             Finding(
@@ -283,6 +299,7 @@ class SuspiciousFilesAnalyzer:
                                 message=f"Suspicious file found: {fname}",
                                 severity=sev,
                                 instance_root=str(inst_root),
+                                metadata=_finding_metadata_for_rule(rule_suffix, rel_path),
                                 evidence={"path": norm_path},
                             )
                         )
@@ -302,6 +319,7 @@ class SuspiciousFilesAnalyzer:
                                 message=f"Suspicious file found: {fname}",
                                 severity=sev,
                                 instance_root=str(inst_root),
+                                metadata=_finding_metadata_for_rule(rule_suffix, rel_path),
                                 evidence={"path": norm_path},
                             )
                         )
@@ -333,6 +351,7 @@ class SuspiciousFilesAnalyzer:
                             message=f"Suspicious file found: {fname}",
                             severity=sev,
                             instance_root=str(inst_root),
+                            metadata=_finding_metadata_for_rule(rule_suffix, rel_path),
                             evidence={"path": norm_path},
                         )
                     )

@@ -25,6 +25,7 @@ class Component:
     type: Optional[str]
     name: Optional[str]
     version: Optional[str]
+    # Контракт: inventory должен передавать абсолютный путь к директории компонента.
     # Путь до компонента (если известен). Может быть строкой или Path — сериализация безопасна.
     path: Optional[Any]
     # Дополнительные атрибуты компонента, которые важны для аналитики и не должны теряться
@@ -77,7 +78,7 @@ class Finding:
     id: str
 
     # Категория находки (уровень "что это вообще такое"):
-    # - vuln / misconfig / suspicious / error / info
+    # - vuln / misconfig / suspicious / web_exposure / error / info
     kind: str
     message: str
     # Severity нормализуется в __post_init__ (см. _normalize_severity()).
@@ -128,12 +129,14 @@ class Finding:
 
     def _normalize_kind(self) -> None:
         """Нормализация kind (мягкая валидация + fallback)."""
-        allowed = {"vuln", "misconfig", "suspicious", "error", "info"}
+        allowed = {"vuln", "misconfig", "suspicious", "web_exposure", "error", "info"}
         aliases = {
             "vulnerability": "vuln",
             "misconfiguration": "misconfig",
             "config": "misconfig",
             "sus": "suspicious",
+            "web-exposure": "web_exposure",
+            "webexposure": "web_exposure",
             "err": "error",
         }
 

@@ -68,8 +68,13 @@ class MoodlePluginInventory:
                 parsed = cls._parse_version_file(ver)
                 comp = parsed.get("component")
                 if comp:
+                    # Contract: Component.path is the absolute directory path of the plugin.
+                    try:
+                        component_dir = str(ver.parent.resolve(strict=False))
+                    except Exception:
+                        component_dir = str(ver.parent)
                     mapping[comp] = {
-                        "path": str(ver.parent),
+                        "path": component_dir,
                         "version": parsed.get("version"),
                         "requires": parsed.get("requires"),
                         "component": comp,

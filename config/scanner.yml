@@ -7,9 +7,8 @@ cms:
 analyzers:
   enabled:
     - analyzers.suspicious_files:SuspiciousFilesAnalyzer
+    - analyzers.web_exposure:WebExposureAnalyzer
     - analyzers.file_permissions:FilePermissionsAnalyzer
-    # Для проверки агрегации падений можно временно продублировать строку ниже:
-    # - analyzers.failing:FailingAnalyzer
 
   suspicious_files:
     max_examples: 20
@@ -22,3 +21,30 @@ analyzers:
     max_examples: 5
     use_default_exclude_directories: true
     exclude_directories: []
+
+  web_exposure:
+    timeout_seconds: 5
+    max_compare_bytes: 65536
+    follow_redirects: false
+    emit_root_php_restricted_findings: false
+    emit_component_version_presence_findings: false
+    schemes:
+      - http
+    default_paths:
+      - .env
+      - .env.local
+      - .env.production
+      - .git/HEAD
+      - config.php.bak
+      - config.php~
+      - config.php.old
+      - config.php.orig
+      - dump.sql
+      - db.sql
+      - database.sql
+      - backup.sql
+      - backup.zip
+      - site.zip
+      - backup.tar.gz
+      - debug.log
+    max_examples: 10
