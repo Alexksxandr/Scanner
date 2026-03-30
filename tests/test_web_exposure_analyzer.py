@@ -7,8 +7,8 @@ from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from analyzers.suspicious_files import SuspiciousFilesAnalyzer
-from analyzers.web_exposure import WebExposureAnalyzer
+from analyzers.engines.suspicious_files import SuspiciousFilesAnalyzer
+from analyzers.engines.web_exposure import WebExposureAnalyzer
 from core.config_loader import _load_config_yaml_fallback
 from core.context import ScanContext
 from core.models import Component, Finding, Instance, Result
@@ -59,31 +59,47 @@ def _build_config(**web_exposure: object) -> dict[str, object]:
                 "timeout_seconds": 5,
                 "max_compare_bytes": 65536,
                 "follow_redirects": False,
-                "emit_component_version_presence_findings": False,
                 "schemes": ["http"],
-                "default_paths": [
-                    ".env",
-                    ".env.local",
-                    ".env.production",
-                    ".git/HEAD",
-                    "config.php.bak",
-                    "config.php~",
-                    "config.php.old",
-                    "config.php.orig",
-                    "dump.sql",
-                    "db.sql",
-                    "database.sql",
-                    "backup.sql",
-                    "backup.zip",
-                    "site.zip",
-                    "backup.tar.gz",
-                    "debug.log",
-                ],
                 "max_examples": 10,
+                "cms": {
+                    "moodle": {
+                        "enabled": True,
+                        "emit_root_php_restricted_findings": False,
+                        "emit_component_version_presence_findings": False,
+                        "default_paths": [
+                            ".env",
+                            ".env.local",
+                            ".env.production",
+                            ".git/HEAD",
+                            "config.php.bak",
+                            "config.php~",
+                            "config.php.old",
+                            "config.php.orig",
+                            "dump.sql",
+                            "db.sql",
+                            "database.sql",
+                            "backup.sql",
+                            "backup.zip",
+                            "site.zip",
+                            "backup.tar.gz",
+                            "debug.log",
+                        ],
+                    }
+                },
             }
         }
     }
-    config["analyzers"]["web_exposure"].update(web_exposure)
+    cms_keys = {
+        "default_paths",
+        "emit_root_php_restricted_findings",
+        "emit_component_version_presence_findings",
+        "emit_component_version_accessible_findings",
+    }
+    for key, value in web_exposure.items():
+        if key in cms_keys:
+            config["analyzers"]["web_exposure"]["cms"]["moodle"][key] = value
+        else:
+            config["analyzers"]["web_exposure"][key] = value
     return config
 
 
@@ -112,7 +128,7 @@ class WebExposureAnalyzerTests(unittest.TestCase):
             env_path = root / ".env"
             env_path.write_bytes(b"APP_KEY=secret\n")
 
-            ctx = ScanContext(host="127.0.0.1", root=root, config={}, config_path=root / "scanner.yml")
+            ctx = ScanContext(host="127.0.0.1", root=root, config={"analyzers": {"suspicious_files": {"cms": {"moodle": {"enabled": True}}}}}, config_path=root / "scanner.yml")
             result = _build_result(root)
 
             findings = SuspiciousFilesAnalyzer().run(ctx, result)
@@ -244,6 +260,45 @@ class WebExposureAnalyzerTests(unittest.TestCase):
             self.assertEqual(summary.metadata["examples"][0]["scope"], "root")
             self.assertEqual(summary.metadata["examples"][1]["exposure_mode"], "restricted")
             self.assertEqual(summary.metadata["examples"][1]["scope"], "component")
+
+    def test_component_path_equal_to_instance_root_is_not_treated_as_component_candidate(self) -> None:
+        with TemporaryDirectory() as tmp_dir:
+            root = Path(tmp_dir).resolve()
+            root_config = root / "config.php"
+            root_config_bytes = b"<?php\n$CFG = new stdClass();\n"
+            root_config.write_bytes(root_config_bytes)
+
+            root_level_component = Component(
+                type="local",
+                name="root_level_component",
+                version="1.0",
+                path=str(root),
+            )
+
+            overrides = {
+                "/config.php": (
+                    200,
+                    {"Content-Type": "text/plain; charset=utf-8"},
+                    root_config_bytes,
+                ),
+            }
+
+            with _serve_directory(root, overrides) as host:
+                ctx = _build_context(
+                    root,
+                    host,
+                    _build_config(default_paths=[]),
+                )
+                result = _build_result(root, components=[root_level_component])
+
+                findings = WebExposureAnalyzer().run(ctx, result)
+
+            root_findings = [item for item in findings if item.id == "MOODLE-WEB-EXPOSURE-ROOT-CONFIG-SOURCE"]
+            self.assertEqual(len(root_findings), 1)
+            self.assertIsNone(root_findings[0].component_name)
+
+            component_findings = [item for item in findings if item.id == "MOODLE-WEB-EXPOSURE-COMPONENT-CONFIG-SOURCE"]
+            self.assertEqual(component_findings, [])
 
     def test_component_version_php_accessible_is_suppressed_by_default(self) -> None:
         with TemporaryDirectory() as tmp_dir:
@@ -771,19 +826,22 @@ class WebExposureAnalyzerTests(unittest.TestCase):
                     [
                         "analyzers:",
                         "  enabled:",
-                        "    - analyzers.web_exposure:WebExposureAnalyzer",
+                        "    - analyzers.engines.web_exposure:WebExposureAnalyzer",
                         "  web_exposure:",
                         "    timeout_seconds: 5",
                         "    max_compare_bytes: 65536",
                         "    follow_redirects: false",
-                        "    emit_component_version_presence_findings: false",
                         "    schemes:",
                         "      - http",
                         "      - https",
-                        "    default_paths:",
-                        "      - .env",
-                        "      - backup.zip",
                         "    max_examples: 10",
+                        "    cms:",
+                        "      moodle:",
+                        "        enabled: true",
+                        "        emit_component_version_presence_findings: false",
+                        "        default_paths:",
+                        "          - .env",
+                        "          - backup.zip",
                     ]
                 ),
                 encoding="utf-8",
@@ -793,12 +851,15 @@ class WebExposureAnalyzerTests(unittest.TestCase):
 
             self.assertEqual(
                 config["analyzers"]["enabled"],
-                ["analyzers.web_exposure:WebExposureAnalyzer"],
+                ["analyzers.engines.web_exposure:WebExposureAnalyzer"],
             )
             self.assertEqual(config["analyzers"]["web_exposure"]["schemes"], ["http", "https"])
-            self.assertEqual(config["analyzers"]["web_exposure"]["default_paths"], [".env", "backup.zip"])
             self.assertEqual(
-                config["analyzers"]["web_exposure"]["emit_component_version_presence_findings"],
+                config["analyzers"]["web_exposure"]["cms"]["moodle"]["default_paths"],
+                [".env", "backup.zip"],
+            )
+            self.assertEqual(
+                config["analyzers"]["web_exposure"]["cms"]["moodle"]["emit_component_version_presence_findings"],
                 "false",
             )
 

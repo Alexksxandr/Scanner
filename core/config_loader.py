@@ -45,123 +45,98 @@ def load_config_yaml(path: Path) -> Dict[str, Any]:
         return _load_config_yaml_fallback(path)
 
 
+def _parse_scalar_yaml_value(value: str) -> Any:
+    parsed_list = _parse_inline_yaml_list(value)
+    if parsed_list is not None:
+        return parsed_list
+    return value.strip().strip("'\"")
+
+
+def _tokenize_yaml_lines(path: Path) -> list[tuple[int, str]]:
+    tokens: list[tuple[int, str]] = []
+    for raw in path.read_text(encoding="utf-8", errors="ignore").splitlines():
+        line = raw.split("#", 1)[0].rstrip("\r\n")
+        if not line.strip():
+            continue
+        indent = len(line) - len(line.lstrip(" "))
+        tokens.append((indent, line.strip()))
+    return tokens
+
+
+def _parse_yaml_list(tokens: list[tuple[int, str]], index: int, indent: int) -> tuple[list[Any], int]:
+    items: list[Any] = []
+
+    while index < len(tokens):
+        current_indent, content = tokens[index]
+        if current_indent < indent:
+            break
+        if current_indent != indent or not content.startswith("- "):
+            break
+
+        value = content[2:].strip()
+        if not value:
+            if index + 1 < len(tokens) and tokens[index + 1][0] > current_indent:
+                child, index = _parse_yaml_block(tokens, index + 1, tokens[index + 1][0])
+                items.append(child)
+            else:
+                items.append("")
+                index += 1
+            continue
+
+        items.append(_parse_scalar_yaml_value(value))
+        index += 1
+
+    return items, index
+
+
+def _parse_yaml_mapping(tokens: list[tuple[int, str]], index: int, indent: int) -> tuple[dict[str, Any], int]:
+    mapping: dict[str, Any] = {}
+
+    while index < len(tokens):
+        current_indent, content = tokens[index]
+        if current_indent < indent:
+            break
+        if current_indent != indent or content.startswith("- "):
+            break
+
+        if content.endswith(":"):
+            key = content[:-1].strip()
+            if index + 1 < len(tokens) and tokens[index + 1][0] > current_indent:
+                child, index = _parse_yaml_block(tokens, index + 1, tokens[index + 1][0])
+                mapping[key] = child
+            else:
+                mapping[key] = {}
+                index += 1
+            continue
+
+        if ":" not in content:
+            index += 1
+            continue
+
+        key, value = content.split(":", 1)
+        mapping[key.strip()] = _parse_scalar_yaml_value(value)
+        index += 1
+
+    return mapping, index
+
+
+def _parse_yaml_block(tokens: list[tuple[int, str]], index: int, indent: int) -> tuple[Any, int]:
+    if index >= len(tokens):
+        return {}, index
+    _current_indent, content = tokens[index]
+    if content.startswith("- "):
+        return _parse_yaml_list(tokens, index, indent)
+    return _parse_yaml_mapping(tokens, index, indent)
+
+
 def _load_config_yaml_fallback(path: Path) -> Dict[str, Any]:
-    """Best-effort YAML fallback parser for the limited scanner config format."""
-    cms_enabled: list[str] = []
-    analyzers_enabled: list[str] = []
-    analyzer_sections: Dict[str, set[str]] = {
-        "suspicious_files": {"exclude_directories"},
-        "file_permissions": {"exclude_directories"},
-        "web_exposure": {"schemes", "default_paths"},
-    }
-    analyzer_cfgs: Dict[str, Dict[str, Any]] = {name: {} for name in analyzer_sections}
-
-    section: str | None = None
-    current_list: str | None = None
-    current_subsection: str | None = None
-    current_subsection_list: str | None = None
-
+    """Best-effort YAML fallback parser for the scanner config subset."""
     try:
-        for raw in path.read_text(encoding="utf-8", errors="ignore").splitlines():
-            line = raw.split("#", 1)[0].rstrip("\r\n")
-            if not line.strip():
-                continue
-
-            indent = len(line) - len(line.lstrip(" "))
-            content = line.strip()
-
-            if indent == 0:
-                if content.startswith("cms:"):
-                    section = "cms"
-                elif content.startswith("analyzers:"):
-                    section = "analyzers"
-                else:
-                    section = None
-                current_list = None
-                current_subsection = None
-                current_subsection_list = None
-                continue
-
-            if indent == 2:
-                current_list = None
-                current_subsection = None
-                current_subsection_list = None
-
-            if section and content.startswith("enabled:"):
-                current_list = "enabled"
-                continue
-
-            if section == "analyzers" and indent == 2:
-                matched_subsection = None
-                for subsection_name in analyzer_sections:
-                    if content.startswith(f"{subsection_name}:"):
-                        matched_subsection = subsection_name
-                        break
-                if matched_subsection:
-                    current_subsection = matched_subsection
-                    current_subsection_list = None
-                    continue
-
-            if current_list == "enabled" and content.startswith("- "):
-                item = content[2:].strip()
-                if item:
-                    if section == "cms":
-                        cms_enabled.append(item)
-                    elif section == "analyzers":
-                        analyzers_enabled.append(item)
-                continue
-
-            if section == "analyzers" and current_subsection in analyzer_sections and indent == 4:
-                subsection_cfg = analyzer_cfgs[current_subsection]
-                list_keys = analyzer_sections[current_subsection]
-
-                if content.endswith(":"):
-                    key = content[:-1].strip()
-                    if key in list_keys:
-                        current_subsection_list = key
-                        subsection_cfg.setdefault(key, [])
-                    else:
-                        current_subsection_list = None
-                    continue
-
-                if ":" not in content:
-                    continue
-
-                key, value = content.split(":", 1)
-                key = key.strip()
-                value = value.strip()
-                if key and value:
-                    if key in list_keys:
-                        parsed_list = _parse_inline_yaml_list(value)
-                        subsection_cfg[key] = parsed_list if parsed_list is not None else value
-                    else:
-                        subsection_cfg[key] = value
-                current_subsection_list = None
-                continue
-
-            if (
-                section == "analyzers"
-                and current_subsection in analyzer_sections
-                and current_subsection_list in analyzer_sections.get(current_subsection, set())
-                and indent >= 6
-                and content.startswith("- ")
-            ):
-                item = content[2:].strip()
-                if item:
-                    subsection_cfg = analyzer_cfgs[current_subsection]
-                    subsection_cfg.setdefault(current_subsection_list or "", []).append(item)
-
-        out: Dict[str, Any] = {}
-        if cms_enabled:
-            out.setdefault("cms", {})["enabled"] = cms_enabled
-        if analyzers_enabled:
-            out.setdefault("analyzers", {})["enabled"] = analyzers_enabled
-
-        for subsection_name, subsection_cfg in analyzer_cfgs.items():
-            if subsection_cfg:
-                out.setdefault("analyzers", {})[subsection_name] = subsection_cfg
-
-        return out
+        tokens = _tokenize_yaml_lines(path)
+        if not tokens:
+            return {}
+        parsed, _next_index = _parse_yaml_mapping(tokens, 0, 0)
+        return parsed
     except Exception as exc:
         logger.error(f"Fallback config parse failed for {path}: {exc}")
         return {}
