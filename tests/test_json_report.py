@@ -232,6 +232,81 @@ class JsonReportTests(unittest.TestCase):
             },
         )
 
+    def test_build_json_report_aggregates_mixed_analyzer_findings_summary(self) -> None:
+        findings = [
+            Finding(
+                id="MOODLE-SUSPICIOUS-ENV-FILE",
+                kind="suspicious",
+                message="Suspicious env file",
+                severity="high",
+                instance_root="/bitnami/moodle",
+                metadata={"rule": "env", "file_kind": "env"},
+            ),
+            Finding(
+                id="MOODLE-SENSITIVE-WORLD-READABLE",
+                kind="misconfig",
+                message="World-readable sensitive file",
+                severity="medium",
+                instance_root="/bitnami/moodle",
+                metadata={"rule": "world_readable", "file_kind": "config"},
+            ),
+            Finding(
+                id="MOODLE-WEB-EXPOSURE-ROOT-CONFIG-SOURCE",
+                kind="web_exposure",
+                message="Verified raw PHP source exposure of root config.php",
+                severity="high",
+                instance_root="/srv/moodle-copy",
+                metadata={"rule": "root_config_source_exposed", "file_kind": "root_config_php"},
+            ),
+            Finding(
+                id="MOODLE-SUSPICIOUS-FILES-SUMMARY",
+                kind="suspicious",
+                message="Suspicious files summary",
+                severity="medium",
+                instance_root="/bitnami/moodle",
+                metadata={"is_summary": True, "count_total": 10},
+            ),
+            Finding(
+                id="MOODLE-PERMISSIONS-SUMMARY",
+                kind="misconfig",
+                message="Permissions summary",
+                severity="medium",
+                instance_root="/bitnami/moodle",
+                metadata={"is_summary": True, "count_total": 2},
+            ),
+            Finding(
+                id="MOODLE-WEB-EXPOSURE-SUMMARY",
+                kind="web_exposure",
+                message="Web exposure summary",
+                severity="high",
+                instance_root="/srv/moodle-copy",
+                metadata={"is_summary": True, "count_total": 1},
+            ),
+        ]
+        result = Result(
+            status="ok",
+            host="127.0.0.1",
+            root="/bitnami/moodle",
+            findings=findings,
+        )
+
+        report = build_json_report(result)
+
+        self.assertEqual(
+            report["findings_summary"],
+            {
+                "count_total": 3,
+                "by_severity": {"high": 2, "medium": 1},
+                "by_kind": {"suspicious": 1, "misconfig": 1, "web_exposure": 1},
+                "by_rule": {
+                    "env": 1,
+                    "world_readable": 1,
+                    "root_config_source_exposed": 1,
+                },
+                "by_instance": {"/bitnami/moodle": 2, "/srv/moodle-copy": 1},
+            },
+        )
+
     def test_build_findings_summary_excludes_summary_ids_case_insensitively(self) -> None:
         findings = [
             Finding(

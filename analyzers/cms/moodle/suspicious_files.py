@@ -8,7 +8,7 @@ from typing import Optional
 from analyzers.common.path_utils import file_ext, normalize_posix_path
 
 
-_WEB_EXPOSURE_RULE_METADATA: dict[str, dict[str, str]] = {
+_RULE_METADATA_BY_SUFFIX: dict[str, dict[str, str]] = {
     "SUSPICIOUS-ENV-FILE": {"rule": "env", "file_kind": "env"},
     "SUSPICIOUS-CONFIG-BACKUP": {"rule": "config_backup", "file_kind": "config_backup"},
     "SUSPICIOUS-SQL-DUMP": {"rule": "sql_dump", "file_kind": "sql_dump"},
@@ -84,7 +84,7 @@ def ignore_bulk_by_path(rel_path: str) -> bool:
 def build_finding_metadata(rule_suffix: str, rel_path: str) -> dict[str, str]:
     """Строит нормализованную metadata, переиспользуемую suspicious и web exposure analyzer-ами."""
 
-    metadata = dict(_WEB_EXPOSURE_RULE_METADATA.get(rule_suffix, {}))
+    metadata = dict(_RULE_METADATA_BY_SUFFIX.get(rule_suffix, {}))
     metadata["relative_path"] = PurePosixPath(normalize_posix_path(rel_path)).as_posix()
     return metadata
 

@@ -4,6 +4,7 @@ import importlib
 import logging
 from typing import Any, List, Optional
 
+from analyzers.base import Analyzer
 from core.context import ScanContext
 
 logger = logging.getLogger("analyzers.registry")
@@ -22,7 +23,7 @@ def _parse_spec(spec: Any) -> Optional[tuple[str, str]]:
     return module_path, class_name
 
 
-def get_analyzers(ctx: ScanContext) -> List[Any]:
+def get_analyzers(ctx: ScanContext) -> List[Analyzer]:
     """Загружает analyzer-ы, включённые в конфиге.
 
     Ожидаемый формат:
@@ -39,7 +40,7 @@ def get_analyzers(ctx: ScanContext) -> List[Any]:
         logger.warning("Invalid config: analyzers.enabled must be a list of 'module:ClassName' strings")
         return []
 
-    analyzers: List[Any] = []
+    analyzers: List[Analyzer] = []
     for raw_spec in enabled:
         parsed = _parse_spec(raw_spec)
         if not parsed:

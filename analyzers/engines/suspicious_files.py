@@ -13,10 +13,10 @@ from analyzers.cms.resolver import resolve_cms_rules
 from analyzers.common.component_resolution import component_metadata_payload, resolve_component_for_path
 from analyzers.common.config import get_analyzer_config, get_bool, get_int, get_list, is_cms_extension_enabled
 from analyzers.common.instance_iter import iter_instances
-from analyzers.common.path_utils import file_ext, normalize_instance_root, safe_relpath, top_dir
+from analyzers.common.path_utils import normalize_instance_root, normalize_relative_path, top_dir
 from analyzers.common.summary import append_limited, counter_to_dict
 from core.context import ScanContext
-from core.models import Finding, Result
+from core.models import Finding, Instance, Result
 
 
 @dataclass(frozen=True)
@@ -24,7 +24,7 @@ class _ScanLimits:
     """Лимиты summary, вынесенные отдельно от finding metadata."""
 
     max_examples: int
-    max_top_extensions: int
+    max_top_file_kinds: int
     max_top_directories: int
 
 
@@ -45,7 +45,7 @@ def _get_engine_config(ctx: ScanContext) -> _EngineConfig:
     cfg = get_analyzer_config(ctx, "suspicious_files")
     limits = _ScanLimits(
         max_examples=get_int(cfg, "max_examples", 20, min_value=1),
-        max_top_extensions=get_int(cfg, "max_top_extensions", 10, min_value=1),
+        max_top_file_kinds=get_int(cfg, "max_top_file_kinds", 10, min_value=1),
         max_top_directories=get_int(cfg, "max_top_directories", 10, min_value=1),
     )
 
@@ -79,7 +79,7 @@ def _build_file_finding(
     *,
     prefix: str,
     instance_root: Path,
-    instance: Any,
+    instance: Instance,
     full_path: Path,
     rel_path: str,
     filename: str,
@@ -164,14 +164,31 @@ class SuspiciousFilesAnalyzer:
                         message="Suspicious directory found: .git",
                         severity="medium",
                         instance_root=str(inst_root),
+                        metadata={
+                            "rule": "git_dir",
+                            "file_kind": "git_dir",
+                            "relative_path": ".git",
+                        },
                         evidence={"path": str(git_dir)},
                     )
                 )
 
-            bulk_total = 0
-            by_ext: Counter[str] = Counter()
+            summary_total = 0
+            by_file_kind: Counter[str] = Counter()
             by_topdir: Counter[str] = Counter()
             examples: list[str] = []
+
+            def record_summary_entry(rel_path: str, file_kind: str) -> None:
+                """Добавляет suspicious file в summary-агрегацию instance."""
+
+                nonlocal summary_total
+                summary_total += 1
+                by_file_kind[file_kind or "<unknown>"] += 1
+                by_topdir[top_dir(rel_path)] += 1
+                append_limited(examples, rel_path, limits.max_examples)
+
+            if git_dir.exists() and git_dir.is_dir():
+                record_summary_entry(".git", "git_dir")
 
             for dirpath, dirnames, filenames in os.walk(inst_root, topdown=True, followlinks=False):
                 _exclude_dirnames(dirnames, engine_cfg.excluded_dirs)
@@ -182,23 +199,25 @@ class SuspiciousFilesAnalyzer:
                     if path_key in seen_paths:
                         continue
 
-                    rel_path = safe_relpath(full_path, inst_root)
+                    rel_path = normalize_relative_path(full_path, inst_root)
+                    if rel_path is None:
+                        continue
 
                     critical = getattr(rules_module, "critical_match", lambda *_args: None)(filename, rel_path)
                     if critical:
                         seen_paths.add(path_key)
-                        findings.append(
-                            _build_file_finding(
-                                prefix=prefix,
-                                instance_root=inst_root,
-                                instance=inst,
-                                full_path=full_path,
-                                rel_path=rel_path,
-                                filename=filename,
-                                match=critical,
-                                rules_module=rules_module,
-                            )
+                        finding = _build_file_finding(
+                            prefix=prefix,
+                            instance_root=inst_root,
+                            instance=inst,
+                            full_path=full_path,
+                            rel_path=rel_path,
+                            filename=filename,
+                            match=critical,
+                            rules_module=rules_module,
                         )
+                        record_summary_entry(rel_path, str(finding.metadata.get("file_kind", "")))
+                        findings.append(finding)
                         continue
 
                     sql_like = getattr(rules_module, "sql_like_critical_match", lambda *_args: None)(
@@ -207,18 +226,18 @@ class SuspiciousFilesAnalyzer:
                     )
                     if sql_like:
                         seen_paths.add(path_key)
-                        findings.append(
-                            _build_file_finding(
-                                prefix=prefix,
-                                instance_root=inst_root,
-                                instance=inst,
-                                full_path=full_path,
-                                rel_path=rel_path,
-                                filename=filename,
-                                match=sql_like,
-                                rules_module=rules_module,
-                            )
+                        finding = _build_file_finding(
+                            prefix=prefix,
+                            instance_root=inst_root,
+                            instance=inst,
+                            full_path=full_path,
+                            rel_path=rel_path,
+                            filename=filename,
+                            match=sql_like,
+                            rules_module=rules_module,
                         )
+                        record_summary_entry(rel_path, str(finding.metadata.get("file_kind", "")))
+                        findings.append(finding)
                         continue
 
                     bulk = getattr(rules_module, "bulk_match", lambda *_args: None)(filename, rel_path)
@@ -231,25 +250,20 @@ class SuspiciousFilesAnalyzer:
 
                     # Bulk-находки создаются по одной, но параллельно агрегируются в summary-статистику.
                     seen_paths.add(path_key)
-                    bulk_total += 1
-                    by_ext[file_ext(filename) or "<none>"] += 1
-                    by_topdir[top_dir(rel_path)] += 1
-                    append_limited(examples, rel_path, limits.max_examples)
-
-                    findings.append(
-                        _build_file_finding(
-                            prefix=prefix,
-                            instance_root=inst_root,
-                            instance=inst,
-                            full_path=full_path,
-                            rel_path=rel_path,
-                            filename=filename,
-                            match=bulk,
-                            rules_module=rules_module,
-                        )
+                    finding = _build_file_finding(
+                        prefix=prefix,
+                        instance_root=inst_root,
+                        instance=inst,
+                        full_path=full_path,
+                        rel_path=rel_path,
+                        filename=filename,
+                        match=bulk,
+                        rules_module=rules_module,
                     )
+                    record_summary_entry(rel_path, str(finding.metadata.get("file_kind", "")))
+                    findings.append(finding)
 
-            if bulk_total > 0:
+            if summary_total > 0:
                 findings.append(
                     Finding(
                         id=f"{prefix}-SUSPICIOUS-FILES-SUMMARY",
@@ -259,8 +273,8 @@ class SuspiciousFilesAnalyzer:
                         instance_root=str(inst_root),
                         metadata={
                             "is_summary": True,
-                            "count_total": bulk_total,
-                            "by_extension": counter_to_dict(by_ext, limits.max_top_extensions),
+                            "count_total": summary_total,
+                            "by_file_kind": counter_to_dict(by_file_kind, limits.max_top_file_kinds),
                             "top_directories": counter_to_dict(by_topdir, limits.max_top_directories),
                             "examples": examples[: limits.max_examples],
                             "limits": {"max_examples": limits.max_examples},

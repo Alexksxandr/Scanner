@@ -1,4 +1,12 @@
-"""Минимальный WordPress-sensitive file matcher для permissions engine API."""
+"""Минимальный WordPress-sensitive file matcher для permissions engine API.
+
+Exported contract:
+- ``match_sensitive_file(rel_path: Path) -> Optional[dict[str, str]]``
+- return ``None`` when the file is not considered sensitive
+- otherwise return ``dict[str, str]`` with at least:
+  - ``file_kind``
+  - ``world_readable_severity``
+"""
 
 from __future__ import annotations
 
@@ -16,7 +24,7 @@ PUBLIC_CA_BUNDLE_PEM_NAMES = {
 
 
 def match_sensitive_file(rel_path: Path) -> Optional[dict[str, str]]:
-    """Возвращает file-kind metadata для чувствительных WordPress-файлов."""
+    """Возвращает ``None`` или metadata-словарь с ``file_kind`` и ``world_readable_severity``."""
 
     lower_name = rel_path.name.lower()
 

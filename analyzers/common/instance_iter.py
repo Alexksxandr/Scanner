@@ -2,12 +2,12 @@
 
 from __future__ import annotations
 
-from typing import Any, Iterable
+from typing import Iterable
 
-from core.models import Result
+from core.models import Instance, Result
 
 
-def iter_instances(result: Result) -> Iterable[Any]:
+def iter_instances(result: Result) -> Iterable[Instance]:
     """Возвращает все найденные CMS-инстансы из ``Result.cms_data``."""
 
     for instances in (result.cms_data or {}).values():

@@ -1,4 +1,31 @@
-"""Минимальные WordPress web exposure rules для generic engine API."""
+"""Минимальные WordPress web exposure rules для generic engine API.
+
+Contract for ``analyzers.cms.<cms>.web_exposure`` modules:
+
+Minimal static contract:
+- ``classify_relative_path(rel_path: str) -> Optional[dict[str, Any]]``
+  Required. Used to classify relative file paths into static web exposure rules.
+
+Optional static helpers:
+- ``get_default_paths(ctx: ScanContext) -> list[str]``
+  Optional. Supplies CMS-specific default paths for static checks.
+- ``rule_from_suspicious_finding(finding: Finding, rel_path: str) -> Optional[dict[str, Any]]``
+  Optional. Reuses suspicious-file metadata when building static candidates.
+
+Optional service contract:
+- ``iter_service_candidate_specs(inst: Instance, inst_root: Path) -> list[dict[str, Any]]``
+  Optional. Supplies PHP-like service candidates.
+- ``build_service_finding(...) -> Finding``
+  Optional, but required together with ``iter_service_candidate_specs`` if the
+  module wants the engine to emit service findings.
+- ``should_emit_accessible(ctx: ScanContext, candidate: Any) -> bool``
+  Optional gate for non-source HTTP 200 service signals.
+- ``should_emit_restricted(ctx: ScanContext, candidate: Any) -> bool``
+  Optional gate for HTTP 401/403 service signals.
+
+If a helper is absent, the engine degrades gracefully and skips only the
+corresponding capability instead of failing the whole analyzer.
+"""
 
 from __future__ import annotations
 
@@ -8,7 +35,7 @@ from typing import Any, Optional
 from analyzers.common.config import get_analyzer_cms_config, get_bool, get_list
 from analyzers.common.path_utils import file_ext, normalize_relative_config_path
 from core.context import ScanContext
-from core.models import Finding
+from core.models import Finding, Instance
 
 
 _DEFAULT_PATHS: tuple[str, ...] = ()
@@ -132,7 +159,7 @@ def classify_relative_path(rel_path: str) -> Optional[dict[str, Any]]:
     return None
 
 
-def iter_service_candidate_specs(inst: object, inst_root: Path) -> list[dict[str, Any]]:
+def iter_service_candidate_specs(inst: Instance, inst_root: Path) -> list[dict[str, Any]]:
     """Возвращает service-кандидатов для WordPress.
 
     WordPress extension пока намеренно минимальный, поэтому PHP service
@@ -154,6 +181,16 @@ def should_emit_restricted(ctx: ScanContext, candidate: Any) -> bool:
     return get_bool(_cms_config(ctx), "emit_restricted_presence_findings", False)
 
 
+def _normalized_component_payload(component_payload: Optional[dict[str, Any]]) -> dict[str, Any]:
+    """Возвращает component metadata для service finding из единого engine-level source of truth."""
+
+    merged: dict[str, Any] = {}
+    for key, value in (component_payload or {}).items():
+        if value not in {None, ""}:
+            merged[key] = value
+    return merged
+
+
 def build_service_finding(
     *,
     prefix: str,
@@ -164,8 +201,21 @@ def build_service_finding(
     exposure_mode: str,
     match_type: Optional[str],
     matched_bytes: int,
+    component_payload: Optional[dict[str, Any]] = None,
 ) -> Finding:
     """Строит placeholder-finding для WordPress service-сценария, если API будет включён позже."""
+
+    merged_component_payload = _normalized_component_payload(component_payload)
+    metadata: dict[str, Any] = {
+        "relative_path": getattr(candidate, "relative_path", ""),
+        "url": url,
+        "status_code": getattr(http_result, "status_code", 0),
+        "exposure_mode": exposure_mode,
+        "match_type": match_type,
+        "matched_bytes": matched_bytes,
+    }
+    if merged_component_payload:
+        metadata.update(merged_component_payload)
 
     return Finding(
         id=f"{prefix}-WEB-EXPOSURE-SERVICE-PRESENCE",
@@ -173,14 +223,8 @@ def build_service_finding(
         message="WordPress service exposure detected",
         severity="low",
         instance_root=str(instance_root),
-        metadata={
-            "relative_path": getattr(candidate, "relative_path", ""),
-            "url": url,
-            "status_code": getattr(http_result, "status_code", 0),
-            "exposure_mode": exposure_mode,
-            "match_type": match_type,
-            "matched_bytes": matched_bytes,
-        },
+        component_name=merged_component_payload.get("component_name"),
+        metadata=metadata,
     )
 
 

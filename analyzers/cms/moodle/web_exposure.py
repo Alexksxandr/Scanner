@@ -1,15 +1,47 @@
-"""Moodle-specific правила web exposure, default paths и PHP service semantics."""
+"""Moodle-specific правила web exposure, default paths и PHP service semantics.
+
+Contract for ``analyzers.cms.<cms>.web_exposure`` modules:
+
+Minimal static contract:
+- ``classify_relative_path(rel_path: str) -> Optional[dict[str, Any]]``
+  Required. Used to classify relative file paths into static web exposure rules.
+
+Optional static helpers:
+- ``get_default_paths(ctx: ScanContext) -> list[str]``
+  Optional. Supplies CMS-specific default paths for static checks.
+- ``rule_from_suspicious_finding(finding: Finding, rel_path: str) -> Optional[dict[str, Any]]``
+  Optional. Reuses suspicious-file metadata when building static candidates.
+
+Optional service contract:
+- ``iter_service_candidate_specs(inst: Instance, inst_root: Path) -> list[dict[str, Any]]``
+  Optional. Supplies PHP-like service candidates.
+- ``build_service_finding(...) -> Finding``
+  Optional, but required together with ``iter_service_candidate_specs`` if the
+  module wants the engine to emit service findings.
+- ``should_emit_accessible(ctx: ScanContext, candidate: Any) -> bool``
+  Optional gate for weak component PHP presence on HTTP 200 without a verified
+  source match.
+- ``should_emit_restricted(ctx: ScanContext, candidate: Any) -> bool``
+  Optional gate for weak component PHP presence on HTTP 401/403.
+
+If a helper is absent, the engine degrades gracefully and skips only the
+corresponding capability instead of failing the whole analyzer.
+
+For Moodle PHP service candidates, root ``config.php`` / ``version.php``
+findings are emitted only for verified source exposure (HTTP 200 with a local
+content match). Weak presence findings for component PHP files are controlled
+by ``emit_component_php_presence_findings``.
+"""
 
 from __future__ import annotations
 
 from pathlib import Path, PurePosixPath
 from typing import Any, Optional
 
-from analyzers.common.component_resolution import component_metadata_payload
 from analyzers.common.config import get_analyzer_cms_config, get_bool, get_list
 from analyzers.common.path_utils import file_ext, normalize_posix_path, normalize_relative_config_path, normalize_relative_path
 from core.context import ScanContext
-from core.models import Finding
+from core.models import Finding, Instance
 
 
 _DEFAULT_PATHS: tuple[str, ...] = (
@@ -265,7 +297,7 @@ def classify_relative_path(rel_path: str) -> Optional[dict[str, Any]]:
     return None
 
 
-def iter_service_candidate_specs(inst: object, inst_root: Path) -> list[dict[str, Any]]:
+def iter_service_candidate_specs(inst: Instance, inst_root: Path) -> list[dict[str, Any]]:
     """Собирает root/component PHP service candidates Moodle, которые существуют на диске."""
 
     candidates: dict[str, dict[str, Any]] = {}
@@ -276,7 +308,6 @@ def iter_service_candidate_specs(inst: object, inst_root: Path) -> list[dict[str
         relative_path: str,
         scope: str,
         php_file_type: str,
-        metadata: Optional[dict[str, Any]] = None,
     ) -> None:
         """Добавляет кандидата только один раз и только если локальный файл существует."""
 
@@ -288,18 +319,14 @@ def iter_service_candidate_specs(inst: object, inst_root: Path) -> list[dict[str
         if item is not None:
             return
 
-        payload = dict(metadata or {})
-        payload.update(
-            {
-                "file_path": file_path,
-                "relative_path": relative_path,
-                "scope": scope,
-                "php_file_type": php_file_type,
-                "file_kind": _service_file_kind(scope, php_file_type),
-                "source": "component_candidate" if scope == "component" else "root_candidate",
-            }
-        )
-        candidates[key] = payload
+        candidates[key] = {
+            "file_path": file_path,
+            "relative_path": relative_path,
+            "scope": scope,
+            "php_file_type": php_file_type,
+            "file_kind": _service_file_kind(scope, php_file_type),
+            "source": "component_candidate" if scope == "component" else "root_candidate",
+        }
 
     for filename, php_file_type in (("config.php", "config_php"), ("version.php", "version_php")):
         add_candidate(
@@ -315,14 +342,12 @@ def iter_service_candidate_specs(inst: object, inst_root: Path) -> list[dict[str
             continue
 
         component_root, component_rel_path = normalized
-        component_payload = component_metadata_payload(component, instance_root=inst_root)
         for filename, php_file_type in (("config.php", "config_php"), ("version.php", "version_php")):
             add_candidate(
                 file_path=component_root / filename,
                 relative_path=PurePosixPath(component_rel_path, filename).as_posix(),
                 scope="component",
                 php_file_type=php_file_type,
-                metadata=component_payload,
             )
 
     return list(candidates.values())
@@ -331,27 +356,27 @@ def iter_service_candidate_specs(inst: object, inst_root: Path) -> list[dict[str
 def should_emit_accessible(ctx: ScanContext, candidate: Any) -> bool:
     """Решает, нужно ли репортить non-source 200 response для Moodle."""
 
-    cms_cfg = _cms_config(ctx)
-    if (
-        getattr(candidate, "scope", "") == "component"
-        and getattr(candidate, "php_file_type", "") == "version_php"
-    ):
-        return get_bool(
-            cms_cfg,
-            "emit_component_version_presence_findings",
-            get_bool(cms_cfg, "emit_component_version_accessible_findings", False),
-        )
-    return True
+    if getattr(candidate, "scope", "") != "component":
+        return False
+    return get_bool(_cms_config(ctx), "emit_component_php_presence_findings", False)
 
 
 def should_emit_restricted(ctx: ScanContext, candidate: Any) -> bool:
     """Решает, нужно ли репортить 401/403 presence signal для Moodle."""
 
-    if not should_emit_accessible(ctx, candidate):
+    if getattr(candidate, "scope", "") != "component":
         return False
-    if getattr(candidate, "scope", "") == "root":
-        return get_bool(_cms_config(ctx), "emit_root_php_restricted_findings", False)
-    return True
+    return get_bool(_cms_config(ctx), "emit_component_php_presence_findings", False)
+
+
+def _normalized_component_payload(component_payload: Optional[dict[str, Any]]) -> dict[str, Any]:
+    """Возвращает component metadata для service finding из единого engine-level source of truth."""
+
+    merged: dict[str, Any] = {}
+    for key, value in (component_payload or {}).items():
+        if value not in {None, ""}:
+            merged[key] = value
+    return merged
 
 
 def build_service_finding(
@@ -364,9 +389,11 @@ def build_service_finding(
     exposure_mode: str,
     match_type: Optional[str],
     matched_bytes: int,
+    component_payload: Optional[dict[str, Any]] = None,
 ) -> Finding:
     """Строит итоговый Moodle finding для сигнала PHP service exposure."""
 
+    merged_component_payload = _normalized_component_payload(component_payload)
     metadata: dict[str, Any] = {
         "rule": _php_rule_name(candidate.scope, candidate.php_file_type, exposure_mode),
         "relative_path": candidate.relative_path,
@@ -384,14 +411,8 @@ def build_service_finding(
         "confidence": _confidence_for_match_type(match_type) if match_type else "low",
         "source": candidate.source,
     }
-    if getattr(candidate, "component_name", None):
-        metadata["component_name"] = candidate.component_name
-    if getattr(candidate, "component_type", None):
-        metadata["component_type"] = candidate.component_type
-    if getattr(candidate, "component_path", None):
-        metadata["component_path"] = candidate.component_path
-    if getattr(candidate, "component_classification", None):
-        metadata["component_classification"] = candidate.component_classification
+    if merged_component_payload:
+        metadata.update(merged_component_payload)
 
     evidence: dict[str, Any] = {"path": str(candidate.file_path)}
     if matched_bytes > 0:
@@ -403,7 +424,7 @@ def build_service_finding(
         message=_php_finding_message(candidate.scope, candidate.php_file_type, exposure_mode),
         severity=_php_severity_for_mode(exposure_mode),
         instance_root=str(instance_root),
-        component_name=getattr(candidate, "component_name", None),
+        component_name=merged_component_payload.get("component_name"),
         metadata=metadata,
         evidence=evidence,
     )

@@ -7,16 +7,16 @@ import stat
 from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, List
+from typing import List
 
 from analyzers.cms.resolver import resolve_cms_rules
 from analyzers.common.component_resolution import component_metadata_payload, resolve_component_for_path
 from analyzers.common.config import get_analyzer_config, get_bool, get_int, get_list, is_cms_extension_enabled
 from analyzers.common.instance_iter import iter_instances
-from analyzers.common.path_utils import normalize_instance_root, safe_relpath
+from analyzers.common.path_utils import normalize_instance_root, normalize_relative_path
 from analyzers.common.summary import append_limited, compact_example, counter_to_dict
 from core.context import ScanContext
-from core.models import Finding, Result
+from core.models import Finding, Instance, Result
 
 
 @dataclass(frozen=True)
@@ -89,7 +89,7 @@ def _build_findings_for_file(
     *,
     prefix: str,
     instance_root: Path,
-    instance: Any,
+    instance: Instance,
     full_path: Path,
     rel_path: str,
     file_kind: str,
@@ -183,7 +183,9 @@ class FilePermissionsAnalyzer:
 
                 for filename in filenames:
                     full_path = Path(dirpath) / filename
-                    rel_path = safe_relpath(full_path, inst_root)
+                    rel_path = normalize_relative_path(full_path, inst_root)
+                    if rel_path is None:
+                        continue
                     matched = matcher(Path(rel_path))
                     if not matched:
                         continue

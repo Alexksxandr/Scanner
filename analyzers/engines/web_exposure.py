@@ -21,7 +21,7 @@ from analyzers.common.instance_iter import iter_instances
 from analyzers.common.path_utils import normalize_instance_root, normalize_relative_config_path, normalize_relative_path
 from analyzers.common.summary import append_limited, compact_example, counter_to_dict
 from core.context import ScanContext
-from core.models import Finding, Result
+from core.models import Finding, Instance, Result
 
 logger = logging.getLogger("analyzers.engines.web_exposure")
 
@@ -80,10 +80,6 @@ class _ServiceCandidate:
     php_file_type: str
     file_kind: str
     source: str
-    component_name: Optional[str] = None
-    component_type: Optional[str] = None
-    component_path: Optional[str] = None
-    component_classification: Optional[str] = None
     urls: list[str] = field(default_factory=list)
 
 
@@ -355,32 +351,18 @@ def _service_candidate_url_key(candidate: _ServiceCandidate, url: str) -> str:
     return f"{candidate.instance_root}|{candidate.file_path}|{url}"
 
 
-def _component_payload(instance: Any, instance_root: Path, file_path: Path) -> dict[str, Any]:
+def _component_payload(instance: Instance, instance_root: Path, file_path: Path) -> dict[str, Any]:
     """Разрешает привязку к компоненту для candidate file path."""
 
     component = resolve_component_for_path(instance, file_path)
     return component_metadata_payload(component, instance_root=instance_root)
 
 
-def _apply_component_payload(finding: Finding, payload: dict[str, Any]) -> Finding:
-    """Подмешивает общую component metadata в уже построенный finding."""
-
-    if not payload:
-        return finding
-    if not finding.component_name and payload.get("component_name"):
-        finding.component_name = str(payload["component_name"])
-    for key, value in payload.items():
-        if value in {None, ""}:
-            continue
-        finding.metadata.setdefault(key, value)
-    return finding
-
-
 def _verified_static_finding(
     *,
     prefix: str,
     instance_root: Path,
-    instance: Any,
+    instance: Instance,
     candidate: _Candidate,
     url: str,
     http_result: _HttpResult,
@@ -531,7 +513,7 @@ def _collect_static_candidates(
 
 def _collect_service_candidates(
     ctx: ScanContext,
-    inst: Any,
+    inst: Instance,
     inst_root: Path,
     engine_cfg: _EngineConfig,
     rules_module: ModuleType,
@@ -580,14 +562,6 @@ def _collect_service_candidates(
                 file_kind=file_kind,
                 source=str(spec.get("source", "")).strip() or (
                     "component_candidate" if scope == "component" else "root_candidate"
-                ),
-                component_name=str(spec.get("component_name")).strip() if spec.get("component_name") else None,
-                component_type=str(spec.get("component_type")).strip() if spec.get("component_type") else None,
-                component_path=str(spec.get("component_path")).strip() if spec.get("component_path") else None,
-                component_classification=(
-                    str(spec.get("component_classification")).strip()
-                    if spec.get("component_classification")
-                    else None
                 ),
             )
             candidates[key] = item
@@ -767,59 +741,57 @@ class WebExposureAnalyzer:
                         )
 
                         if compare_result.matched and build_service_finding is not None:
-                            best_finding = _apply_component_payload(
-                                build_service_finding(
-                                    prefix=prefix,
-                                    instance_root=inst_root,
-                                    candidate=candidate,
-                                    url=url,
-                                    http_result=http_result,
-                                    exposure_mode="source_exposed",
-                                    match_type=compare_result.match_type,
-                                    matched_bytes=compare_result.matched_bytes,
-                                ),
-                                component_payload,
+                            best_finding = build_service_finding(
+                                prefix=prefix,
+                                instance_root=inst_root,
+                                candidate=candidate,
+                                url=url,
+                                http_result=http_result,
+                                exposure_mode="source_exposed",
+                                match_type=compare_result.match_type,
+                                matched_bytes=compare_result.matched_bytes,
+                                component_payload=component_payload,
                             )
                             best_rank = 3
                             break
 
-                        if callable(emit_accessible) and not emit_accessible(ctx, candidate):
+                        if candidate.scope != "component":
+                            continue
+                        if not callable(emit_accessible) or not emit_accessible(ctx, candidate):
                             continue
 
                         # Для service-like PHP-файлов сохраняем самый сильный сигнал, кроме source exposure.
                         if best_rank < 2 and build_service_finding is not None:
-                            best_finding = _apply_component_payload(
-                                build_service_finding(
-                                    prefix=prefix,
-                                    instance_root=inst_root,
-                                    candidate=candidate,
-                                    url=url,
-                                    http_result=http_result,
-                                    exposure_mode="accessible",
-                                    match_type=None,
-                                    matched_bytes=0,
-                                ),
-                                component_payload,
+                            best_finding = build_service_finding(
+                                prefix=prefix,
+                                instance_root=inst_root,
+                                candidate=candidate,
+                                url=url,
+                                http_result=http_result,
+                                exposure_mode="accessible",
+                                match_type=None,
+                                matched_bytes=0,
+                                component_payload=component_payload,
                             )
                             best_rank = 2
                         continue
 
                     if http_result.status_code in {401, 403}:
-                        if callable(emit_restricted) and not emit_restricted(ctx, candidate):
+                        if candidate.scope != "component":
+                            continue
+                        if not callable(emit_restricted) or not emit_restricted(ctx, candidate):
                             continue
                         if best_rank < 1 and build_service_finding is not None:
-                            best_finding = _apply_component_payload(
-                                build_service_finding(
-                                    prefix=prefix,
-                                    instance_root=inst_root,
-                                    candidate=candidate,
-                                    url=url,
-                                    http_result=http_result,
-                                    exposure_mode="restricted",
-                                    match_type=None,
-                                    matched_bytes=0,
-                                ),
-                                component_payload,
+                            best_finding = build_service_finding(
+                                prefix=prefix,
+                                instance_root=inst_root,
+                                candidate=candidate,
+                                url=url,
+                                http_result=http_result,
+                                exposure_mode="restricted",
+                                match_type=None,
+                                matched_bytes=0,
+                                component_payload=component_payload,
                             )
                             best_rank = 1
 

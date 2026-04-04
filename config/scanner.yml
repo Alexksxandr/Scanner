@@ -12,7 +12,7 @@ analyzers:
 
   suspicious_files:
     max_examples: 20
-    max_top_extensions: 10
+    max_top_file_kinds: 10
     max_top_directories: 10
     use_default_exclude_directories: true
     exclude_directories: []
@@ -42,8 +42,9 @@ analyzers:
     cms:
       moodle:
         enabled: true
-        emit_root_php_restricted_findings: false
-        emit_component_version_presence_findings: false
+        # Controls weak presence signals for component PHP files
+        # (for example, HTTP 200 without source match or HTTP 401/403).
+        emit_component_php_presence_findings: false
         default_paths:
           - .env
           - .env.local
