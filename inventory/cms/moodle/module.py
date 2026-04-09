@@ -65,6 +65,7 @@ class MoodleModule:
                 component=item.get("component"),
                 maturity=item.get("maturity"),
                 classification=item.get("classification"),
+                release=item.get("release"),
             )
             comps.append(comp)
 

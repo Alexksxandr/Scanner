@@ -3,7 +3,12 @@ from __future__ import annotations
 import unittest
 
 from core.models import Component, Finding, Instance, Result
-from reporting.json_report import build_findings_summary, build_json_report, instance_to_report_json
+from reporting.json_report import (
+    build_findings_summary,
+    build_json_report,
+    component_to_report_json,
+    instance_to_report_json,
+)
 
 
 class JsonReportTests(unittest.TestCase):
@@ -19,6 +24,7 @@ class JsonReportTests(unittest.TestCase):
                     version="2022112800",
                     path="/bitnami/moodle/mod/forum",
                     classification="core",
+                    release="4.5.1",
                 ),
                 Component(
                     type="local",
@@ -47,6 +53,7 @@ class JsonReportTests(unittest.TestCase):
                         "component": None,
                         "maturity": None,
                         "classification": "core",
+                        "release": "4.5.1",
                     }
                 ],
                 "additional": [
@@ -73,6 +80,19 @@ class JsonReportTests(unittest.TestCase):
                 "count_unknown": 0,
             },
         )
+
+    def test_component_to_report_json_omits_release_when_missing(self) -> None:
+        component = Component(
+            type="local",
+            name="customcert",
+            version="2024010100",
+            path="/bitnami/moodle/local/customcert",
+            classification="additional",
+        )
+
+        payload = component_to_report_json(component)
+
+        self.assertNotIn("release", payload)
 
     def test_build_findings_summary_returns_empty_shape(self) -> None:
         self.assertEqual(

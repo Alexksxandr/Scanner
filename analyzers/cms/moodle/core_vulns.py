@@ -2,6 +2,7 @@ from __future__ import annotations
 
 """Analyzer для проверки уязвимостей Moodle core по локальной advisory DB."""
 
+from collections import Counter
 from pathlib import Path
 from typing import List
 
@@ -9,6 +10,7 @@ from analyzers.common.config import get_analyzer_config
 from analyzers.common.vuln_targets import vulnerability_target_from_instance
 from core.context import ScanContext
 from core.models import Finding, Instance, Result
+from core.vuln_contract import VulnerabilityMatch
 from core.vuln_findings import finding_from_vulnerability_match
 from storage.vulns.matcher import match_target_against_records
 from storage.vulns.sources.moodle.nvd_core_db import (
@@ -17,6 +19,7 @@ from storage.vulns.sources.moodle.nvd_core_db import (
 )
 
 DEFAULT_SOURCE_NAME = "nvd-moodle-core-db"
+_SUMMARY_SEVERITY_ORDER: tuple[str, ...] = ("critical", "high", "medium", "low", "info")
 
 
 def _moodle_instances(result: Result) -> list[Instance]:
@@ -50,6 +53,60 @@ def _resolve_advisory_db_path(ctx: ScanContext, raw_path: object) -> Path:
     return (Path.cwd() / path).resolve()
 
 
+def _summary_message(installed_version: str, count_total: int) -> str:
+    noun = "match" if count_total == 1 else "matches"
+    return (
+        f"Moodle core vulnerability summary: {count_total} {noun} found "
+        f"for installed version {installed_version}"
+    )
+
+
+def _summary_severity(by_severity: Counter[str]) -> str:
+    for severity in _SUMMARY_SEVERITY_ORDER:
+        if by_severity.get(severity, 0):
+            return severity
+    return "info"
+
+
+def _ordered_severity_counts(by_severity: Counter[str]) -> dict[str, int]:
+    return {
+        severity: by_severity[severity]
+        for severity in _SUMMARY_SEVERITY_ORDER
+        if by_severity.get(severity, 0)
+    }
+
+
+def _summary_finding_for_matches(matches: list[VulnerabilityMatch], advisory_source: str) -> Finding | None:
+    if not matches:
+        return None
+
+    by_severity: Counter[str] = Counter()
+    advisory_ids: set[str] = set()
+
+    for match in matches:
+        by_severity[match.record.severity] += 1
+        advisory_ids.add(match.record.advisory_id)
+
+    installed_version = str(matches[0].target.installed_version)
+    instance_root = str(matches[0].target.instance_root)
+
+    return Finding(
+        id="MOODLE-CORE-VULNS-SUMMARY",
+        kind="vuln",
+        message=_summary_message(installed_version, len(matches)),
+        severity=_summary_severity(by_severity),
+        instance_root=instance_root,
+        component_name="core",
+        metadata={
+            "installed_version": installed_version,
+            "count_total": len(matches),
+            "count_unique_cves": len(advisory_ids),
+            "by_severity": _ordered_severity_counts(by_severity),
+            "advisory_source": advisory_source,
+        },
+    )
+
+
 class CoreVulnerabilitiesAnalyzer:
     """Проверяет версии Moodle core против локальной advisory DB."""
 
@@ -72,6 +129,10 @@ class CoreVulnerabilitiesAnalyzer:
 
             matches = match_target_against_records(target, records)
             findings.extend(finding_from_vulnerability_match(match) for match in matches)
+
+            summary = _summary_finding_for_matches(matches, source_name)
+            if summary is not None:
+                findings.append(summary)
 
         return findings
 

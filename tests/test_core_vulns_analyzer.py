@@ -210,8 +210,13 @@ class CoreVulnerabilitiesAnalyzerTests(TestCase):
 
             findings = analyzer.run(ctx, result)
 
-        self.assertEqual(len(findings), 1)
-        finding = findings[0]
+        self.assertEqual(len(findings), 2)
+        regular_findings = [item for item in findings if item.id == "MOODLE-VULN-CVE-2025-62399"]
+        summaries = [item for item in findings if item.id == "MOODLE-CORE-VULNS-SUMMARY"]
+        self.assertEqual(len(regular_findings), 1)
+        self.assertEqual(len(summaries), 1)
+
+        finding = regular_findings[0]
         self.assertEqual(finding.kind, "vuln")
         self.assertEqual(finding.id, "MOODLE-VULN-CVE-2025-62399")
         self.assertEqual(finding.instance_root, "/srv/moodle-match")
@@ -220,6 +225,130 @@ class CoreVulnerabilitiesAnalyzerTests(TestCase):
         self.assertEqual(finding.metadata["component_type"], "core")
         self.assertEqual(finding.metadata["advisory_source"], "manual-fixture")
         self.assertEqual(finding.evidence["references"], ["https://example.test/CVE-2025-62399"])
+
+    def test_emits_core_vulns_summary_with_expected_metadata(self) -> None:
+        analyzer = CoreVulnerabilitiesAnalyzer()
+
+        with TemporaryDirectory() as tmp_dir:
+            root = Path(tmp_dir).resolve()
+            advisory_db_path = root / "moodle_vulns.json"
+            advisory_db_path.write_text(
+                json.dumps(
+                    {
+                        "source": "fixture",
+                        "vulnerabilities": [
+                            {
+                                "cve": {
+                                    "id": "CVE-2025-62399",
+                                    "descriptions": [
+                                        {"lang": "en", "value": "Example high severity vuln"},
+                                    ],
+                                    "metrics": {
+                                        "cvssMetricV31": [
+                                            {
+                                                "cvssData": {
+                                                    "baseScore": 7.5,
+                                                    "baseSeverity": "HIGH",
+                                                }
+                                            }
+                                        ]
+                                    },
+                                    "configurations": [
+                                        {
+                                            "nodes": [
+                                                {
+                                                    "cpeMatch": [
+                                                        {
+                                                            "vulnerable": True,
+                                                            "criteria": "cpe:2.3:a:moodle:moodle:*:*:*:*:*:*:*:*",
+                                                            "versionStartIncluding": "4.4.0",
+                                                            "versionEndIncluding": "4.4.11",
+                                                        }
+                                                    ]
+                                                }
+                                            ]
+                                        }
+                                    ],
+                                }
+                            },
+                            {
+                                "cve": {
+                                    "id": "CVE-2025-62400",
+                                    "descriptions": [
+                                        {"lang": "en", "value": "Example low severity vuln"},
+                                    ],
+                                    "metrics": {
+                                        "cvssMetricV31": [
+                                            {
+                                                "cvssData": {
+                                                    "baseScore": 3.1,
+                                                    "baseSeverity": "LOW",
+                                                }
+                                            }
+                                        ]
+                                    },
+                                    "configurations": [
+                                        {
+                                            "nodes": [
+                                                {
+                                                    "cpeMatch": [
+                                                        {
+                                                            "vulnerable": True,
+                                                            "criteria": "cpe:2.3:a:moodle:moodle:*:*:*:*:*:*:*:*",
+                                                            "versionStartIncluding": "4.4.0",
+                                                            "versionEndIncluding": "4.4.11",
+                                                        }
+                                                    ]
+                                                }
+                                            ]
+                                        }
+                                    ],
+                                }
+                            },
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+
+            ctx = _build_context(
+                root,
+                {
+                    "analyzers": {
+                        "core_vulns": {
+                            "advisory_db_path": str(advisory_db_path),
+                            "source_name": "manual-fixture",
+                        }
+                    }
+                },
+            )
+            result = _build_result([Instance(cms_name="moodle", root_path="/srv/moodle-match", version="4.4.5")])
+
+            findings = analyzer.run(ctx, result)
+
+        summaries = [item for item in findings if item.id == "MOODLE-CORE-VULNS-SUMMARY"]
+        self.assertEqual(len(summaries), 1)
+
+        summary = summaries[0]
+        self.assertEqual(summary.kind, "vuln")
+        self.assertEqual(summary.severity, "high")
+        self.assertEqual(summary.instance_root, "/srv/moodle-match")
+        self.assertEqual(summary.component_name, "core")
+        self.assertEqual(
+            summary.message,
+            "Moodle core vulnerability summary: 2 matches found for installed version 4.4.5",
+        )
+        self.assertEqual(
+            summary.metadata,
+            {
+                "installed_version": "4.4.5",
+                "count_total": 2,
+                "count_unique_cves": 2,
+                "by_severity": {"high": 1, "low": 1},
+                "advisory_source": "manual-fixture",
+            },
+        )
+        self.assertEqual(summary.evidence, {})
 
 
 if __name__ == "__main__":

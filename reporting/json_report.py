@@ -16,7 +16,7 @@ from core.models import Component, Finding, Instance, Result, json_safe
 
 def component_to_report_json(component: Component) -> Dict[str, Any]:
     """Сериализует Component в JSON-friendly словарь для отчёта."""
-    return {
+    payload = {
         "type": component.type,
         "name": component.name,
         "version": component.version,
@@ -26,6 +26,9 @@ def component_to_report_json(component: Component) -> Dict[str, Any]:
         "maturity": component.maturity,
         "classification": component.classification,
     }
+    if component.release is not None:
+        payload["release"] = component.release
+    return payload
 
 
 def _empty_grouped_components() -> Dict[str, List[Dict[str, Any]]]:

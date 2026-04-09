@@ -34,9 +34,10 @@ class Component:
     component: Optional[str] = None
     maturity: Optional[str] = None
     classification: Optional[str] = None
+    release: Optional[str] = None
 
     def to_json(self) -> Dict[str, Any]:
-        return {
+        payload = {
             "type": self.type,
             "name": self.name,
             "version": self.version,
@@ -46,6 +47,9 @@ class Component:
             "maturity": self.maturity,
             "classification": self.classification,
         }
+        if self.release is not None:
+            payload["release"] = self.release
+        return payload
 
 
 @dataclass

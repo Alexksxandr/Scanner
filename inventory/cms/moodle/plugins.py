@@ -12,7 +12,7 @@ logger = logging.getLogger("inventory.cms.moodle.plugins")
 class MoodlePluginInventory:
     @staticmethod
     def _parse_version_file(version_path: Path) -> Dict[str, Optional[str]]:
-        res = {"component": None, "version": None, "requires": None, "maturity": None}
+        res = {"component": None, "version": None, "requires": None, "maturity": None, "release": None}
         try:
             txt = version_path.read_text(encoding="utf-8", errors="ignore")
         except Exception:
@@ -29,6 +29,7 @@ class MoodlePluginInventory:
         res["version"] = _find([r"\$plugin->version\s*=\s*([0-9]+)", r"\$plugin->version\s*=\s*'([^']+)'", r'\$plugin->version\s*=\s*"([^\"]+)"'])
         res["requires"] = _find([r"\$plugin->requires\s*=\s*([0-9]+)", r"\$plugin->requires\s*=\s*'([^']+)'", r'\$plugin->requires\s*=\s*"([^\"]+)"'])
         res["maturity"] = _find([r"\$plugin->maturity\s*=\s*([A-Z_]+)", r"\$plugin->maturity\s*=\s*'([^']+)'", r'\$plugin->maturity\s*=\s*"([^\"]+)"'])
+        res["release"] = _find([r"\$plugin->release\s*=\s*'([^']+)'", r'\$plugin->release\s*=\s*"([^\"]+)"'])
         return res
 
     @classmethod
@@ -79,6 +80,7 @@ class MoodlePluginInventory:
                         "requires": parsed.get("requires"),
                         "component": comp,
                         "maturity": parsed.get("maturity"),
+                        "release": parsed.get("release"),
                     }
         except Exception as e:
             logger.info(f"Error scanning version.php: {e}")
@@ -106,6 +108,8 @@ class MoodlePluginInventory:
                     "maturity": info.get("maturity"),
                     "classification": classification,
                 }
+                if info.get("release") is not None:
+                    p["release"] = info.get("release")
             else:
                 p = {
                     "type": comp.split("_", 1)[0] if comp and "_" in comp else None,
