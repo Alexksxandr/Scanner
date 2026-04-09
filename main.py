@@ -25,6 +25,7 @@ from core.exceptions import (
 )
 from core.models import Result
 from core.scanner import create_scanner
+from reporting.html_report import build_html_report, html_report_path_for
 from reporting.json_report import build_json_report
 
 # Логгер для CLI (отдельно от логгеров в core/*), чтобы разделять вывод по слоям.
@@ -61,6 +62,12 @@ def main(argv=None) -> int:
         parser.add_argument("--host", required=True, help="Target host to scan")
         parser.add_argument("--root", required=True, help="Root path to scan")
         parser.add_argument("--output", required=False, default="runtime/reports/scan_result.json", help="Output file or directory for results")
+        parser.add_argument(
+            "--config",
+            required=False,
+            default=None,
+            help="Optional path to scanner YAML config (defaults to config/scanner.yml)",
+        )
         args = parser.parse_args(argv)
 
         # Проверяем, что --root существует и это директория (и что есть права хотя бы на чтение).
@@ -88,7 +95,10 @@ def main(argv=None) -> int:
         # Конфиг ищем относительно файла `main.py`, а не относительно CWD,
         # чтобы CLI корректно работал при запуске из другой директории.
         project_root = Path(__file__).resolve().parent
-        config_path = (project_root / "config" / "scanner.yml").resolve()
+        if args.config:
+            config_path = Path(args.config).expanduser().resolve()
+        else:
+            config_path = (project_root / "config" / "scanner.yml").resolve()
         try:
             config = load_config_yaml(config_path)
         except Exception as exc:
@@ -143,6 +153,12 @@ def main(argv=None) -> int:
         err = OutputWriteError("Failed to write result", cause=exc, context={"output": str(output)})
         logger.error(str(err))
         return err.exit_code
+
+    try:
+        html_output = build_html_report(result, html_report_path_for(output))
+        logger.info(f"Saved HTML report to {html_output}")
+    except Exception as exc:
+        logger.warning(f"Failed to generate HTML report next to {output}: {type(exc).__name__}: {exc}")
 
     return 0
 

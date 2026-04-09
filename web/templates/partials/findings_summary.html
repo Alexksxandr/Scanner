@@ -1,0 +1,42 @@
+<div class="summary-grid">
+  <article class="summary-card">
+    <span>Regular findings</span>
+    <strong>{{ summary.findings_total }}</strong>
+  </article>
+  <article class="summary-card">
+    <span>All findings</span>
+    <strong>{{ summary.all_findings_total }}</strong>
+  </article>
+  <article class="summary-card">
+    <span>Summary findings</span>
+    <strong>{{ summary.summary_findings_count }}</strong>
+  </article>
+  <article class="summary-card">
+    <span>CMS instances</span>
+    <strong>{{ summary.instances_count }}</strong>
+  </article>
+</div>
+
+<div class="detail-grid">
+  <article class="surface-card">
+    <div class="section-heading compact-heading">
+      <h2>By severity</h2>
+    </div>
+    <div class="badge-row">
+      {% for severity, count in summary.severity_counts.items() %}
+        <span class="severity-badge severity-{{ severity }}">{{ severity|title }}: {{ count }}</span>
+      {% endfor %}
+    </div>
+  </article>
+
+  <article class="surface-card">
+    <div class="section-heading compact-heading">
+      <h2>By kind</h2>
+    </div>
+    <div class="badge-row">
+      {% for kind, count in summary.kind_counts.items() %}
+        <span class="kind-badge">{{ kind.replace('_', ' ')|title }}: {{ count }}</span>
+      {% endfor %}
+    </div>
+  </article>
+</div>

@@ -1,0 +1,66 @@
+{% extends "base.html" %}
+
+{% block content %}
+  <section class="section">
+    <div class="section-heading">
+      <div>
+        <p class="eyebrow">Stored runs</p>
+        <h1>All scans</h1>
+      </div>
+      <a class="button button-primary" href="{{ request.url_for('scan_launch_form') }}">Launch scan</a>
+    </div>
+
+    {% if scans %}
+      <div class="table-shell">
+        <table class="data-table">
+          <thead>
+            <tr>
+              <th>Scan</th>
+              <th>Target</th>
+              <th>Created</th>
+              <th>Status</th>
+              <th>Findings</th>
+              <th>Instances</th>
+              <th>Artifacts</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for scan in scans %}
+              <tr>
+                <td>
+                  <a class="table-link" href="{{ request.url_for('scan_detail', scan_id=scan.scan_id) }}">{{ scan.scan_id }}</a>
+                  {% if scan.label %}
+                    <div class="subtle-line">{{ scan.label }}</div>
+                  {% endif %}
+                </td>
+                <td>
+                  <div>{{ scan.host }}</div>
+                  <code class="subtle-line">{{ scan.root }}</code>
+                </td>
+                <td>{{ scan.created_at }}</td>
+                <td><span class="status-badge {{ scan.status_class }}">{{ scan.status_label }}</span></td>
+                <td>{{ scan.findings_total if scan.findings_total is not none else "n/a" }}</td>
+                <td>{{ scan.instances_count if scan.instances_count is not none else "n/a" }}</td>
+                <td>
+                  <div class="artifact-links">
+                    <a href="{{ request.url_for('scan_detail', scan_id=scan.scan_id) }}">Details</a>
+                    {% if scan.html_available %}
+                      <a href="{{ request.url_for('scan_report', scan_id=scan.scan_id) }}">HTML</a>
+                    {% endif %}
+                    {% if scan.json_available %}
+                      <a href="{{ request.url_for('scan_json', scan_id=scan.scan_id) }}">JSON</a>
+                    {% endif %}
+                  </div>
+                </td>
+              </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    {% else %}
+      <div class="empty-state">
+        Scan history is empty. Use the launch form to create the first run.
+      </div>
+    {% endif %}
+  </section>
+{% endblock %}

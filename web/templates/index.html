@@ -1,0 +1,71 @@
+{% extends "base.html" %}
+
+{% block content %}
+  <section class="hero-panel">
+    <div>
+      <p class="eyebrow">Web Interface MVP</p>
+      <h1>Run scans, keep history, open reports without touching raw JSON.</h1>
+      <p class="hero-copy">
+        The dashboard wraps the existing CLI pipeline, stores each run on disk, and gives fast access to HTML and JSON artifacts.
+      </p>
+      <div class="hero-actions">
+        <a class="button button-primary" href="{{ request.url_for('scan_launch_form') }}">Launch new scan</a>
+        <a class="button button-secondary" href="{{ request.url_for('scan_list') }}">Browse scan history</a>
+      </div>
+    </div>
+    <div class="metric-stack">
+      <article class="metric-card">
+        <span>Total scans</span>
+        <strong>{{ stats.total }}</strong>
+      </article>
+      <article class="metric-card">
+        <span>Completed</span>
+        <strong>{{ stats.completed }}</strong>
+      </article>
+      <article class="metric-card">
+        <span>Running</span>
+        <strong>{{ stats.running }}</strong>
+      </article>
+      <article class="metric-card">
+        <span>Failed</span>
+        <strong>{{ stats.failed }}</strong>
+      </article>
+    </div>
+  </section>
+
+  <section class="section">
+    <div class="section-heading">
+      <h2>Recent scans</h2>
+      <a class="text-link" href="{{ request.url_for('scan_list') }}">View all scans</a>
+    </div>
+    {% if recent_scans %}
+      <div class="card-grid">
+        {% for scan in recent_scans %}
+          <article class="scan-card">
+            <div class="card-topline">
+              <span class="status-badge {{ scan.status_class }}">{{ scan.status_label }}</span>
+              <code>{{ scan.scan_id }}</code>
+            </div>
+            <h3>{{ scan.label or scan.host }}</h3>
+            <p class="muted">{{ scan.root }}</p>
+            <dl class="meta-list compact">
+              <div><dt>Created</dt><dd>{{ scan.created_at }}</dd></div>
+              <div><dt>Findings</dt><dd>{{ scan.findings_total if scan.findings_total is not none else "n/a" }}</dd></div>
+              <div><dt>Instances</dt><dd>{{ scan.instances_count if scan.instances_count is not none else "n/a" }}</dd></div>
+            </dl>
+            <div class="card-actions">
+              <a class="button button-secondary" href="{{ request.url_for('scan_detail', scan_id=scan.scan_id) }}">Open details</a>
+              {% if scan.html_available %}
+                <a class="button button-ghost" href="{{ request.url_for('scan_report', scan_id=scan.scan_id) }}">HTML report</a>
+              {% endif %}
+            </div>
+          </article>
+        {% endfor %}
+      </div>
+    {% else %}
+      <div class="empty-state">
+        No scans have been created yet. Launch the first run to populate this dashboard.
+      </div>
+    {% endif %}
+  </section>
+{% endblock %}

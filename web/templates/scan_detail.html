@@ -1,0 +1,157 @@
+{% extends "base.html" %}
+
+{% block content %}
+  {% if not_found %}
+    <section class="section narrow">
+      <div class="empty-state">
+        Scan record was not found. The requested <code>scan_id</code> does not exist in the storage directory.
+      </div>
+    </section>
+  {% else %}
+    <section class="section">
+      {% include "partials/scan_meta.html" %}
+    </section>
+
+    {% if scan.error_message %}
+      <section class="section">
+        <div class="alert alert-error">
+          <strong>Scan error:</strong> {{ scan.error_message }}
+        </div>
+      </section>
+    {% endif %}
+
+    <section class="section">
+      <div class="section-heading">
+        <h2>Result summary</h2>
+      </div>
+      {% if summary and summary.available %}
+        {% include "partials/findings_summary.html" %}
+      {% else %}
+        <div class="empty-state">
+          {{ scan.summary_error or "Result summary is not available yet." }}
+        </div>
+      {% endif %}
+    </section>
+
+    {% if summary and summary.available %}
+      <section class="section">
+        <div class="detail-grid">
+          <article class="surface-card">
+            <div class="section-heading compact-heading">
+              <h2>Detected CMS instances</h2>
+            </div>
+            {% if summary.instances %}
+              <div class="instance-list">
+                {% for instance in summary.instances %}
+                  <article class="instance-item">
+                    <h3>{{ instance.cms_name }}</h3>
+                    <p><code>{{ instance.root_path }}</code></p>
+                    <dl class="meta-list compact">
+                      <div><dt>Version</dt><dd>{{ instance.version }}</dd></div>
+                      <div><dt>Components</dt><dd>{{ instance.component_count }}</dd></div>
+                      <div><dt>Core</dt><dd>{{ instance.count_core }}</dd></div>
+                      <div><dt>Additional</dt><dd>{{ instance.count_additional }}</dd></div>
+                    </dl>
+                  </article>
+                {% endfor %}
+              </div>
+            {% else %}
+              <p class="muted">No CMS instances found in the report payload.</p>
+            {% endif %}
+          </article>
+
+          <article class="surface-card">
+            <div class="section-heading compact-heading">
+              <h2>Top rules</h2>
+            </div>
+            {% if summary.top_rules %}
+              <ul class="count-list">
+                {% for item in summary.top_rules %}
+                  <li class="count-row">
+                    <code>{{ item.key }}</code>
+                    <strong>{{ item.count }}</strong>
+                  </li>
+                {% endfor %}
+              </ul>
+            {% else %}
+              <p class="muted">No rule aggregation available.</p>
+            {% endif %}
+          </article>
+        </div>
+      </section>
+
+      <section class="section">
+        <div class="detail-grid">
+          <article class="surface-card">
+            <div class="section-heading compact-heading">
+              <h2>Summary findings preview</h2>
+            </div>
+            {% if summary.summary_findings %}
+              <div class="finding-list">
+                {% for finding in summary.summary_findings %}
+                  <article class="finding-preview">
+                    <div class="badge-row">
+                      <span class="severity-badge severity-{{ finding.severity }}">{{ finding.severity|title }}</span>
+                      <span class="kind-badge">{{ finding.kind.replace('_', ' ')|title }}</span>
+                    </div>
+                    <h3>{{ finding.message }}</h3>
+                    <p class="subtle-line"><code>{{ finding.id }}</code></p>
+                  </article>
+                {% endfor %}
+              </div>
+            {% else %}
+              <p class="muted">No summary findings in this scan.</p>
+            {% endif %}
+          </article>
+
+          <article class="surface-card">
+            <div class="section-heading compact-heading">
+              <h2>Regular findings preview</h2>
+            </div>
+            {% if summary.recent_findings %}
+              <div class="finding-list">
+                {% for finding in summary.recent_findings %}
+                  <article class="finding-preview">
+                    <div class="badge-row">
+                      <span class="severity-badge severity-{{ finding.severity }}">{{ finding.severity|title }}</span>
+                      <span class="kind-badge">{{ finding.kind.replace('_', ' ')|title }}</span>
+                    </div>
+                    <h3>{{ finding.message }}</h3>
+                    <p class="subtle-line"><code>{{ finding.id }}</code></p>
+                    {% if finding.instance_root %}
+                      <p class="subtle-line"><code>{{ finding.instance_root }}</code></p>
+                    {% endif %}
+                  </article>
+                {% endfor %}
+              </div>
+            {% else %}
+              <p class="muted">No regular findings in this scan.</p>
+            {% endif %}
+          </article>
+        </div>
+      </section>
+    {% endif %}
+
+    {% if stderr_excerpt %}
+      <section class="section">
+        <article class="surface-card">
+          <div class="section-heading compact-heading">
+            <h2>stderr excerpt</h2>
+          </div>
+          <pre class="log-block">{{ stderr_excerpt }}</pre>
+        </article>
+      </section>
+    {% endif %}
+
+    {% if stdout_excerpt %}
+      <section class="section">
+        <article class="surface-card">
+          <div class="section-heading compact-heading">
+            <h2>stdout excerpt</h2>
+          </div>
+          <pre class="log-block">{{ stdout_excerpt }}</pre>
+        </article>
+      </section>
+    {% endif %}
+  {% endif %}
+{% endblock %}

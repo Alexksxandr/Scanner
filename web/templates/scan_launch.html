@@ -1,0 +1,49 @@
+{% extends "base.html" %}
+
+{% block content %}
+  <section class="section narrow">
+    <div class="section-heading">
+      <div>
+        <p class="eyebrow">New job</p>
+        <h1>Launch a scan</h1>
+      </div>
+    </div>
+
+    <article class="form-card">
+      <p class="form-intro">
+        This form starts the existing CLI scanner through the web layer and stores the run under <code>runtime/scans/&lt;scan_id&gt;</code>.
+      </p>
+
+      {% if error %}
+        <div class="alert alert-error">{{ error }}</div>
+      {% endif %}
+
+      <form method="post" action="{{ request.url_for('create_scan') }}" class="scan-form">
+        <label>
+          <span>Host</span>
+          <input type="text" name="host" value="{{ defaults.host }}" placeholder="example.test or 127.0.0.1:8080" required>
+        </label>
+
+        <label>
+          <span>Root</span>
+          <input type="text" name="root" value="{{ defaults.root }}" placeholder="/srv/moodle" required>
+        </label>
+
+        <label>
+          <span>Config path</span>
+          <input type="text" name="config_path" value="{{ defaults.config_path }}" placeholder="config/scanner.yml">
+        </label>
+
+        <label>
+          <span>Label</span>
+          <input type="text" name="label" value="{{ defaults.label }}" placeholder="Optional internal name">
+        </label>
+
+        <div class="form-actions">
+          <button type="submit" class="button button-primary">Start scan</button>
+          <a class="button button-secondary" href="{{ request.url_for('scan_list') }}">Back to scans</a>
+        </div>
+      </form>
+    </article>
+  </section>
+{% endblock %}

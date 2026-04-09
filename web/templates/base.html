@@ -1,0 +1,27 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{{ page_title }} | CMS Security Scanner</title>
+  <link rel="stylesheet" href="{{ request.url_for('static', path='styles.css') }}">
+</head>
+<body>
+  <div class="shell">
+    <header class="topbar">
+      <div class="brand-block">
+        <a class="brand" href="{{ request.url_for('dashboard') }}">CMS Security Scanner</a>
+        <p class="brand-subtitle">Internal dashboard for scan orchestration and report review</p>
+      </div>
+      <nav class="topnav">
+        <a href="{{ request.url_for('dashboard') }}">Dashboard</a>
+        <a href="{{ request.url_for('scan_list') }}">Scans</a>
+        <a class="cta-link" href="{{ request.url_for('scan_launch_form') }}">Launch Scan</a>
+      </nav>
+    </header>
+    <main class="page">
+      {% block content %}{% endblock %}
+    </main>
+  </div>
+</body>
+</html>

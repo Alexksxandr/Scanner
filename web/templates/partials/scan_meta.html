@@ -1,0 +1,30 @@
+<article class="scan-overview">
+  <div class="overview-header">
+    <div>
+      <p class="eyebrow">Scan job</p>
+      <h1>{{ scan.label or scan.scan_id }}</h1>
+      <p class="muted">{{ scan.host }} · <code>{{ scan.root }}</code></p>
+    </div>
+    <div class="overview-actions">
+      <span class="status-badge {{ scan.status_class }}">{{ scan.status_label }}</span>
+      {% if scan.html_available %}
+        <a class="button button-primary" href="{{ request.url_for('scan_report', scan_id=scan.scan_id) }}">Open HTML report</a>
+      {% endif %}
+      {% if scan.json_available %}
+        <a class="button button-secondary" href="{{ request.url_for('scan_json', scan_id=scan.scan_id) }}">Open JSON</a>
+      {% endif %}
+    </div>
+  </div>
+
+  <dl class="meta-list">
+    <div><dt>Scan ID</dt><dd><code>{{ scan.scan_id }}</code></dd></div>
+    <div><dt>Host</dt><dd>{{ scan.host }}</dd></div>
+    <div><dt>Root</dt><dd><code>{{ scan.root }}</code></dd></div>
+    <div><dt>Config path</dt><dd><code>{{ scan.config_path }}</code></dd></div>
+    <div><dt>Created</dt><dd>{{ scan.created_at }}</dd></div>
+    <div><dt>Started</dt><dd>{{ scan.started_at or "n/a" }}</dd></div>
+    <div><dt>Finished</dt><dd>{{ scan.finished_at or "n/a" }}</dd></div>
+    <div><dt>Duration</dt><dd>{{ scan.duration or "n/a" }}</dd></div>
+    <div><dt>Exit code</dt><dd>{{ scan.exit_code if scan.exit_code is not none else "n/a" }}</dd></div>
+  </dl>
+</article>
