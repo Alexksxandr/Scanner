@@ -30,7 +30,15 @@ class MoodleModule:
 
         for inst in moodle_list:
             root = inst.get("root") if isinstance(inst, dict) else getattr(inst, "root", None)
-            instances.append(Instance(cms_name=self.name, root_path=str(root) if root else "", components=[]))
+            version = inst.get("version") if isinstance(inst, dict) else getattr(inst, "version", None)
+            instances.append(
+                Instance(
+                    cms_name=self.name,
+                    root_path=str(root) if root else "",
+                    components=[],
+                    version=version,
+                )
+            )
 
         return instances
 

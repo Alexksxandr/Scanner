@@ -8,6 +8,7 @@ from __future__ import annotations
 - собирает JSON-safe структуру с удобными агрегатами для аналитики.
 """
 
+import re
 from typing import Any, Dict, List
 
 from core.models import Component, Finding, Instance, Result, json_safe
@@ -112,6 +113,22 @@ def _finding_rule_key(finding: Finding) -> str:
     return _summary_key(getattr(finding, "id", ""), lower=False)
 
 
+_CVE_RULE_RE = re.compile(r"^CVE-\d{4}-\d+$")
+
+
+def _summary_rule_bucket(finding: Finding) -> str:
+    """Возвращает bucket rule для findings_summary.
+
+    CVE-идентификаторы агрегируются под единым ключом `CVE`, чтобы summary не
+    разрастался на десятки однотипных ключей по одной записи на каждую CVE.
+    """
+
+    rule_key = _finding_rule_key(finding)
+    if _CVE_RULE_RE.fullmatch(rule_key):
+        return "CVE"
+    return rule_key
+
+
 def build_findings_summary(findings: list[Finding]) -> Dict[str, Any]:
     """Агрегирует обычные findings в компактную сводку для JSON-отчёта.
 
@@ -127,7 +144,7 @@ def build_findings_summary(findings: list[Finding]) -> Dict[str, Any]:
         summary["count_total"] += 1
         _increment_counter(summary["by_severity"], _summary_key(getattr(finding, "severity", None), lower=True))
         _increment_counter(summary["by_kind"], _summary_key(getattr(finding, "kind", None), lower=True))
-        _increment_counter(summary["by_rule"], _finding_rule_key(finding))
+        _increment_counter(summary["by_rule"], _summary_rule_bucket(finding))
         _increment_counter(summary["by_instance"], _summary_key(getattr(finding, "instance_root", None)))
 
     return summary
@@ -140,6 +157,7 @@ def instance_to_report_json(instance: Instance) -> Dict[str, Any]:
     return {
         "cms_name": instance.cms_name,
         "root_path": str(instance.root_path),
+        "version": instance.version,
         "components_by_classification": grouped,
         "components_summary": build_components_summary(grouped),
     }

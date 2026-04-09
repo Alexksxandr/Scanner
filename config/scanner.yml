@@ -9,6 +9,7 @@ analyzers:
     - analyzers.engines.suspicious_files:SuspiciousFilesAnalyzer
     - analyzers.engines.file_permissions:FilePermissionsAnalyzer
     - analyzers.engines.web_exposure:WebExposureAnalyzer
+    - analyzers.cms.moodle.core_vulns:CoreVulnerabilitiesAnalyzer
 
   suspicious_files:
     max_examples: 20
@@ -64,3 +65,7 @@ analyzers:
           - debug.log
       wordpress:
         enabled: false
+
+  core_vulns:
+    advisory_db_path: storage/vulns/data/moodle/moodle_vulns.json
+    source_name: nvd-moodle-core-db

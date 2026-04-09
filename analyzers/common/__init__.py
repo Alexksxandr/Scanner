@@ -21,6 +21,7 @@ from .path_utils import (
     top_dir,
 )
 from .summary import append_limited, compact_example, counter_to_dict
+from .vuln_targets import vulnerability_target_from_component, vulnerability_target_from_instance
 
 __all__ = [
     "append_limited",
@@ -43,4 +44,6 @@ __all__ = [
     "resolve_component_for_path",
     "safe_relpath",
     "top_dir",
+    "vulnerability_target_from_component",
+    "vulnerability_target_from_instance",
 ]

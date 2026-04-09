@@ -1,3 +1,5 @@
-"""Moodle-specific rule-модули для analyzer engines."""
+"""Moodle-specific analyzer modules."""
 
-__all__ = []
+from .core_vulns import CoreVulnerabilitiesAnalyzer
+
+__all__ = ["CoreVulnerabilitiesAnalyzer"]

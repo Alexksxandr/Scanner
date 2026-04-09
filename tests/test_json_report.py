@@ -11,6 +11,7 @@ class JsonReportTests(unittest.TestCase):
         instance = Instance(
             cms_name="moodle",
             root_path="/bitnami/moodle",
+            version="4.5.1",
             components=[
                 Component(
                     type="mod",
@@ -32,6 +33,7 @@ class JsonReportTests(unittest.TestCase):
         payload = instance_to_report_json(instance)
 
         self.assertNotIn("components", payload)
+        self.assertEqual(payload["version"], "4.5.1")
         self.assertEqual(
             payload["components_by_classification"],
             {
@@ -189,6 +191,45 @@ class JsonReportTests(unittest.TestCase):
                 "by_kind": {"web_exposure": 1},
                 "by_rule": {"MOODLE-WEB-EXPOSURE-SOURCE-EXPOSED": 1},
                 "by_instance": {"/bitnami/moodle": 1},
+            },
+        )
+
+    def test_build_findings_summary_aggregates_cve_rules_under_single_bucket(self) -> None:
+        findings = [
+            Finding(
+                id="MOODLE-VULN-CVE-2025-62399",
+                kind="vuln",
+                message="core 4.4.5 is affected by CVE-2025-62399",
+                severity="high",
+                instance_root="/bitnami/moodle",
+                metadata={"rule": "CVE-2025-62399"},
+            ),
+            Finding(
+                id="MOODLE-VULN-CVE-2025-62400",
+                kind="vuln",
+                message="core 4.4.5 is affected by CVE-2025-62400",
+                severity="medium",
+                instance_root="/bitnami/moodle",
+                metadata={"rule": "CVE-2025-62400"},
+            ),
+            Finding(
+                id="MOODLE-SUSPICIOUS-ENV-FILE",
+                kind="suspicious",
+                message="Suspicious env file",
+                severity="high",
+                instance_root="/bitnami/moodle",
+                metadata={"rule": "env"},
+            ),
+        ]
+
+        self.assertEqual(
+            build_findings_summary(findings),
+            {
+                "count_total": 3,
+                "by_severity": {"high": 2, "medium": 1},
+                "by_kind": {"vuln": 2, "suspicious": 1},
+                "by_rule": {"CVE": 2, "env": 1},
+                "by_instance": {"/bitnami/moodle": 3},
             },
         )
 

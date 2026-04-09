@@ -53,17 +53,20 @@ class Instance:
     """Найденная инсталляция CMS (например, конкретная установка Moodle).
 
     Соглашение: используем `root_path` (а не `root`) везде в кодовой базе.
+    `version` — версия core CMS, если discovery-слой смог её определить.
     """
 
     cms_name: str
     root_path: str
     components: List[Component] = field(default_factory=list)
+    version: Optional[str] = None
 
     def to_json(self) -> Dict[str, Any]:
         return {
             "cms_name": self.cms_name,
             "root_path": str(self.root_path),
             "components": [c.to_json() for c in self.components],
+            "version": self.version,
         }
 
 
