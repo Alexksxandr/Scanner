@@ -1,23 +1,22 @@
+from __future__ import annotations
+
 from typing import List
 
 from core.context import ScanContext
-from inventory.cms.base import Instance, Component
+from inventory.cms.base import Component, Instance
 
 
 class MoodleModule:
-    """CMS-модуль Moodle (адаптер для движка сканирования).
-
-    Движок ожидает от CMS-модуля минимальный интерфейс:
-    - `name` — ключ модуля (например "moodle"), используется как ключ в `Result.cms_data`
-    - `discover(ctx)` — возвращает список `Instance` (найденные установки CMS)
-    - `inventory(instance)` — возвращает список `Component` (плагины/компоненты для инстанса)
-    """
+    """Moodle CMS adapter for discovery and component inventory."""
 
     name = "moodle"
 
+    def __init__(self) -> None:
+        self._ctx: ScanContext | None = None
+
     def discover(self, ctx: ScanContext) -> List[Instance]:
-        """Ищет установки Moodle внутри `ctx.root`."""
-        # Локальный импорт, чтобы модуль подгружался только если он включён в конфиге.
+        self._ctx = ctx
+
         from inventory.cms.moodle.discovery import MoodleDiscovery
 
         data = MoodleDiscovery.run(ctx)
@@ -31,24 +30,28 @@ class MoodleModule:
         for inst in moodle_list:
             root = inst.get("root") if isinstance(inst, dict) else getattr(inst, "root", None)
             version = inst.get("version") if isinstance(inst, dict) else getattr(inst, "version", None)
+            metadata = {}
+            if isinstance(inst, dict):
+                wwwroot = inst.get("wwwroot")
+                if wwwroot:
+                    metadata["wwwroot"] = wwwroot
             instances.append(
                 Instance(
                     cms_name=self.name,
                     root_path=str(root) if root else "",
                     components=[],
                     version=version,
+                    metadata=metadata,
                 )
             )
 
         return instances
 
     def inventory(self, instance: Instance) -> List[Component]:
-        """Собирает плагины/компоненты для конкретной установки Moodle."""
-        # Локальный импорт по той же причине: модуль может быть отключён в конфиге.
         from inventory.cms.moodle.plugins import MoodlePluginInventory
 
         try:
-            raw = MoodlePluginInventory.inventory(instance.root_path)
+            raw = MoodlePluginInventory.inventory(instance.root_path, ctx=self._ctx)
         except Exception:
             raw = []
 

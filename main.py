@@ -1,11 +1,4 @@
-"""CLI точка входа для запуска сканера.
-
-Задачи этого файла:
-- прочитать аргументы командной строки (--host/--root/--output)
-- загрузить конфиг из `config/scanner.yml`
-- собрать `ScanContext` и запустить сканер
-- сохранить результат (`Result`) в JSON-файл
-"""
+"""CLI entry point for the scanner."""
 
 from __future__ import annotations
 
@@ -13,7 +6,9 @@ import argparse
 import json
 import logging
 from pathlib import Path
+from typing import Any
 
+from core.commands import DockerCommandExecutor, LocalCommandExecutor
 from core.config_loader import load_config_yaml
 from core.context import ScanContext
 from core.exceptions import (
@@ -23,22 +18,23 @@ from core.exceptions import (
     ScannerError,
     ScannerRuntimeError,
 )
+from core.filesystem import DockerFilesystemAdapter, LocalFilesystemAdapter, normalize_container_path
 from core.models import Result
 from core.scanner import create_scanner
 from reporting.html_report import build_html_report, html_report_path_for
 from reporting.json_report import build_json_report
 
-# Логгер для CLI (отдельно от логгеров в core/*), чтобы разделять вывод по слоям.
 logger = logging.getLogger("scanner_cli")
 logging.basicConfig(level=logging.INFO, format="%(message)s")
 
 
 def ensure_output_path(p: Path) -> Path:
-    """Нормализует `--output`.
+    """Normalize --output.
 
-    - Если `--output` указывает на директорию, сохраняем в `<dir>/scan_result.json`.
-    - Если `--output` указывает на файл, сохраняем прямо в него.
+    If --output points to an existing directory, write scan_result.json inside it.
+    Otherwise treat --output as the destination JSON file.
     """
+
     if p.exists() and p.is_dir():
         return p / "scan_result.json"
 
@@ -55,68 +51,134 @@ def ensure_output_path(p: Path) -> Path:
     return p
 
 
-def main(argv=None) -> int:
-    try:
-        # Парсим аргументы командной строки.
-        parser = argparse.ArgumentParser(description="Scanner CLI entry point")
-        parser.add_argument("--host", required=True, help="Target host to scan")
-        parser.add_argument("--root", required=True, help="Root path to scan")
-        parser.add_argument("--output", required=False, default="runtime/reports/scan_result.json", help="Output file or directory for results")
-        parser.add_argument(
-            "--config",
-            required=False,
-            default=None,
-            help="Optional path to scanner YAML config (defaults to config/scanner.yml)",
-        )
-        args = parser.parse_args(argv)
+def _build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(description="Scanner CLI entry point")
+    parser.add_argument("--host", required=False, default=None, help="Target host to scan")
+    parser.add_argument("--root", required=True, help="Root path to scan")
+    parser.add_argument("--container", required=False, default=None, help="Docker container name or ID to scan")
+    parser.add_argument(
+        "--output",
+        required=False,
+        default="runtime/reports/scan_result.json",
+        help="Output file or directory for results",
+    )
+    parser.add_argument(
+        "--config",
+        required=False,
+        default=None,
+        help="Optional path to scanner YAML config (defaults to config/scanner.yml)",
+    )
+    return parser
 
-        # Проверяем, что --root существует и это директория (и что есть права хотя бы на чтение).
-        root = Path(args.root).expanduser().resolve()
+
+def _build_target_context(args: argparse.Namespace) -> dict[str, Any]:
+    container_name = str(args.container or "").strip()
+    if container_name:
+        root = normalize_container_path(args.root)
+        if not root.startswith("/"):
+            raise InvalidRootError(
+                "--root must be an absolute path inside the container when --container is used",
+                context={"root": args.root, "container": container_name},
+            )
+
+        fs = DockerFilesystemAdapter(container_name)
+        executor = DockerCommandExecutor(container_name)
         try:
-            is_dir = root.exists() and root.is_dir()
+            is_dir = fs.is_dir(root)
         except Exception as exc:
-            raise InvalidRootError("Failed to access --root", cause=exc, context={"root": str(root)}) from exc
+            raise InvalidRootError(
+                "Failed to access container --root",
+                cause=exc,
+                context={"root": root, "container": container_name},
+            ) from exc
 
         if not is_dir:
-            raise InvalidRootError("--root must be an existing directory", context={"root": str(root)})
+            raise InvalidRootError(
+                "Container --root must be an existing directory",
+                context={"root": root, "container": container_name},
+            )
 
-        try:
-            next(root.iterdir(), None)
-        except PermissionError as exc:
-            raise InvalidRootError("No permission to read --root", cause=exc, context={"root": str(root)}) from exc
-        except Exception:
-            # Не делаем это фатальным: часть FS может быть недоступна, но сканер всё равно попробует.
-            pass
+        target_metadata = {
+            "runtime": {
+                "type": "container",
+                "container_name": container_name,
+            },
+            "container_name": container_name,
+        }
+        return {
+            "host": str(args.host or container_name).strip(),
+            "root": root,
+            "target_mode": "container",
+            "fs": fs,
+            "executor": executor,
+            "target_metadata": target_metadata,
+        }
 
-        # Подготавливаем путь для сохранения результата.
+    if not args.host:
+        raise ScannerContractError("--host is required unless --container is provided")
+
+    root = Path(args.root).expanduser().resolve()
+    try:
+        is_dir = root.exists() and root.is_dir()
+    except Exception as exc:
+        raise InvalidRootError("Failed to access --root", cause=exc, context={"root": str(root)}) from exc
+
+    if not is_dir:
+        raise InvalidRootError("--root must be an existing directory", context={"root": str(root)})
+
+    try:
+        next(root.iterdir(), None)
+    except PermissionError as exc:
+        raise InvalidRootError("No permission to read --root", cause=exc, context={"root": str(root)}) from exc
+    except Exception:
+        # Non-fatal: scanners may still handle partially accessible trees.
+        pass
+
+    return {
+        "host": str(args.host).strip(),
+        "root": root,
+        "target_mode": "local",
+        "fs": LocalFilesystemAdapter(),
+        "executor": LocalCommandExecutor(),
+        "target_metadata": {},
+    }
+
+
+def main(argv=None) -> int:
+    try:
+        parser = _build_parser()
+        args = parser.parse_args(argv)
+
+        target = _build_target_context(args)
         output = ensure_output_path(Path(args.output).expanduser())
 
-        # Загружаем конфиг сканера и сохраняем путь в контекст (его использует cms_registry).
-        # Конфиг ищем относительно файла `main.py`, а не относительно CWD,
-        # чтобы CLI корректно работал при запуске из другой директории.
         project_root = Path(__file__).resolve().parent
         if args.config:
             config_path = Path(args.config).expanduser().resolve()
         else:
             config_path = (project_root / "config" / "scanner.yml").resolve()
+
         try:
             config = load_config_yaml(config_path)
         except Exception as exc:
-            # Логически это ошибка "контракта" запуска (не можем получить конфиг),
-            # а не runtime-ошибка сканера.
             raise ScannerContractError(
                 "Failed to load scanner config",
                 cause=exc,
                 context={"config_path": str(config_path)},
             ) from exc
 
-        # Собираем контекст для сканера и модулей.
-        ctx = ScanContext(host=args.host, root=root, config=config, config_path=config_path)
+        ctx = ScanContext(
+            host=target["host"],
+            root=target["root"],
+            config=config,
+            config_path=config_path,
+            target_mode=target["target_mode"],
+            fs=target["fs"],
+            executor=target["executor"],
+            target_metadata=target["target_metadata"],
+        )
 
-        # Создаём сканер (реальный или заглушку) и запускаем.
         scanner = create_scanner()
-
-        # Предпочитаем run(), иначе пробуем scan() (если реализация сканера другая).
         if hasattr(scanner, "run"):
             result = scanner.run(ctx)
         elif hasattr(scanner, "scan"):
@@ -131,13 +193,11 @@ def main(argv=None) -> int:
         logger.error(str(err))
         return err.exit_code
 
-    # Проверяем, что сканер вернул ожидаемый тип результата.
     if not isinstance(result, Result):
         err = ScannerContractError("Scanner must return a core.models.Result instance", context={"type": str(type(result))})
         logger.error(str(err))
         return err.exit_code
 
-    # Сохраняем результат в JSON.
     try:
         data = build_json_report(result)
     except Exception as exc:

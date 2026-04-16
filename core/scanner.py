@@ -12,7 +12,14 @@ logger = logging.getLogger("core.scanner")
 class ScannerStub:
     def run(self, ctx: ScanContext) -> Result:
         logger.info("Using ScannerStub: no real scanner available")
-        return Result(status="skipped", host=ctx.host, root=str(ctx.root), details={})
+        return Result(
+            status="skipped",
+            host=ctx.host,
+            root=str(ctx.root),
+            details={},
+            target_mode=str(getattr(ctx, "target_mode", "local") or "local"),
+            target_metadata=dict(getattr(ctx, "target_metadata", None) or {}),
+        )
 
 
 # Фабрика сканера: пытается загрузить реальную реализацию, иначе возвращает заглушку.
@@ -31,4 +38,3 @@ def create_scanner() -> Any:
         return RealScanner()
     except Exception:
         return ScannerStub()
-

@@ -1,32 +1,47 @@
-"""Универсальные helper-функции привязки путей к найденным компонентам."""
+"""Helpers for binding filesystem paths to discovered components."""
 
 from __future__ import annotations
 
 from pathlib import Path, PurePosixPath
 from typing import Any, Optional
 
+from core.filesystem import is_container_path, join_target_path, normalize_container_path, relpath_target
 from core.models import Component, Instance
 
 from .path_utils import normalize_instance_root, normalize_relative_config_path, normalize_relative_path
 
 
-def _normalize_component_root(component_path: Any, instance_root: Path) -> Optional[tuple[Path, str]]:
-    """Нормализует корень компонента и путь компонента относительно instance root."""
-
+def _normalize_component_root(component_path: Any, instance_root: str | Path) -> Optional[tuple[Any, str]]:
     if component_path is None or not str(component_path).strip():
         return None
 
+    root_text = str(instance_root).strip()
     raw_value = str(component_path).strip()
+
+    if is_container_path(root_text):
+        if is_container_path(raw_value):
+            component_root = normalize_container_path(raw_value)
+            rel_path = normalize_relative_config_path(relpath_target(component_root, root_text) or "")
+            if not rel_path:
+                return None
+            return component_root, rel_path
+
+        rel_path = normalize_relative_config_path(raw_value)
+        if not rel_path:
+            return None
+
+        component_root = join_target_path(root_text, *PurePosixPath(rel_path).parts)
+        return component_root, rel_path
+
     raw_path = Path(raw_value).expanduser()
+    root_path = instance_root if isinstance(instance_root, Path) else Path(str(instance_root)).expanduser()
 
     if raw_path.is_absolute():
         try:
             component_root = raw_path.resolve(strict=False)
         except Exception:
             component_root = raw_path
-        rel_path = normalize_relative_config_path(
-            normalize_relative_path(component_root, instance_root) or ""
-        )
+        rel_path = normalize_relative_config_path(normalize_relative_path(component_root, root_path) or "")
         if not rel_path:
             return None
         return component_root, rel_path
@@ -35,26 +50,36 @@ def _normalize_component_root(component_path: Any, instance_root: Path) -> Optio
     if not rel_path:
         return None
 
-    component_root = instance_root.joinpath(*PurePosixPath(rel_path).parts)
+    component_root = root_path.joinpath(*PurePosixPath(rel_path).parts)
     return component_root, rel_path
 
 
 def resolve_component_for_path(instance: Instance, target_path: str | Path) -> Optional[Component]:
-    """Возвращает самый специфичный компонент, корень которого содержит ``target_path``."""
+    """Return the most specific component that contains target_path."""
 
-    instance_root = normalize_instance_root(getattr(instance, "root_path", None))
-    if instance_root is None:
+    raw_instance_root = str(getattr(instance, "root_path", "") or "").strip()
+    if not raw_instance_root:
         return None
 
-    target = Path(target_path).expanduser()
-    if not target.is_absolute():
-        target = instance_root / target
-    try:
-        target = target.resolve(strict=False)
-    except Exception:
-        pass
+    if is_container_path(raw_instance_root):
+        instance_root: str | Path = raw_instance_root
+        target_rel = relpath_target(target_path, raw_instance_root)
+    else:
+        instance_root_path = normalize_instance_root(raw_instance_root)
+        if instance_root_path is None:
+            return None
 
-    target_rel = normalize_relative_path(target, instance_root)
+        target = Path(target_path).expanduser()
+        if not target.is_absolute():
+            target = instance_root_path / target
+        try:
+            target = target.resolve(strict=False)
+        except Exception:
+            pass
+
+        target_rel = normalize_relative_path(target, instance_root_path)
+        instance_root = instance_root_path
+
     if target_rel is None:
         return None
 
@@ -87,8 +112,6 @@ def component_metadata_payload(
     *,
     instance_root: str | Path | None = None,
 ) -> dict[str, Any]:
-    """Сериализует поля привязки к компоненту в metadata, удобные для findings."""
-
     if component is None:
         return {}
 
@@ -104,20 +127,26 @@ def component_metadata_payload(
     component_path = getattr(component, "path", None)
     normalized_path = ""
     if instance_root is not None:
-        instance_root_path = normalize_instance_root(instance_root)
-        if instance_root_path is not None:
-            normalized = _normalize_component_root(component_path, instance_root_path)
+        if is_container_path(str(instance_root)):
+            normalized = _normalize_component_root(component_path, str(instance_root))
             if normalized is not None:
                 _component_root, component_rel = normalized
                 normalized_path = component_rel
+        else:
+            instance_root_path = normalize_instance_root(instance_root)
+            if instance_root_path is not None:
+                normalized = _normalize_component_root(component_path, instance_root_path)
+                if normalized is not None:
+                    _component_root, component_rel = normalized
+                    normalized_path = component_rel
+
     if not normalized_path and instance_root is None and component_path is not None:
         raw_value = str(component_path).strip()
         if raw_value:
             candidate = Path(raw_value).expanduser()
-            # Без instance_root сохраняем component_path только в относительном виде,
-            # чтобы metadata не смешивала относительные и абсолютные пути.
-            if not candidate.is_absolute():
+            if not candidate.is_absolute() and not is_container_path(raw_value):
                 normalized_path = normalize_relative_config_path(raw_value)
+
     if normalized_path:
         payload["component_path"] = normalized_path
 

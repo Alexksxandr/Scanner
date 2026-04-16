@@ -161,6 +161,7 @@ def instance_to_report_json(instance: Instance) -> Dict[str, Any]:
         "cms_name": instance.cms_name,
         "root_path": str(instance.root_path),
         "version": instance.version,
+        "metadata": json_safe(getattr(instance, "metadata", {}) or {}),
         "components_by_classification": grouped,
         "components_summary": build_components_summary(grouped),
     }
@@ -174,6 +175,8 @@ def build_json_report(result: Result) -> Dict[str, Any]:
         "host": result.host,
         "root": result.root,
         "details": json_safe(result.details or {}),
+        "target_mode": getattr(result, "target_mode", "local"),
+        "target_metadata": json_safe(getattr(result, "target_metadata", {}) or {}),
         "cms_data": {
             key: [instance_to_report_json(instance) for instance in instances]
             for key, instances in (result.cms_data or {}).items()

@@ -64,6 +64,7 @@ class Instance:
     root_path: str
     components: List[Component] = field(default_factory=list)
     version: Optional[str] = None
+    metadata: Dict[str, Any] = field(default_factory=dict)
 
     def to_json(self) -> Dict[str, Any]:
         return {
@@ -71,6 +72,7 @@ class Instance:
             "root_path": str(self.root_path),
             "components": [c.to_json() for c in self.components],
             "version": self.version,
+            "metadata": json_safe(self.metadata or {}),
         }
 
 
@@ -184,6 +186,8 @@ class Result:
     host: Optional[str] = None
     root: Optional[str] = None
     details: Dict[str, Any] = field(default_factory=dict)
+    target_mode: str = "local"
+    target_metadata: Dict[str, Any] = field(default_factory=dict)
 
     # Основной структурированный вывод.
     cms_data: Dict[str, List[Instance]] = field(default_factory=dict)
@@ -195,6 +199,8 @@ class Result:
             "host": self.host,
             "root": self.root,
             "details": json_safe(self.details or {}),
+            "target_mode": self.target_mode,
+            "target_metadata": json_safe(self.target_metadata or {}),
             "cms_data": {k: [i.to_json() for i in v] for k, v in (self.cms_data or {}).items()},
             "findings": [f.to_json() for f in (self.findings or [])],
         }

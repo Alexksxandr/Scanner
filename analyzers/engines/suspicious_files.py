@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import os
 from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
@@ -13,9 +12,10 @@ from analyzers.cms.resolver import resolve_cms_rules
 from analyzers.common.component_resolution import component_metadata_payload, resolve_component_for_path
 from analyzers.common.config import get_analyzer_config, get_bool, get_int, get_list, is_cms_extension_enabled
 from analyzers.common.instance_iter import iter_instances
-from analyzers.common.path_utils import normalize_instance_root, normalize_relative_path, top_dir
+from analyzers.common.path_utils import top_dir
 from analyzers.common.summary import append_limited, counter_to_dict
 from core.context import ScanContext
+from core.filesystem import join_target_path, relpath_target
 from core.models import Finding, Instance, Result
 
 
@@ -66,21 +66,23 @@ def _exclude_dirnames(dirnames: list[str], excluded: frozenset[str]) -> None:
     dirnames[:] = [dirname for dirname in dirnames if dirname not in excluded]
 
 
-def _path_key(path: Path) -> str:
+def _path_key(path: Any) -> str:
     """Возвращает стабильный ключ дедупликации для просканированного пути."""
 
-    try:
-        return str(path.resolve(strict=False))
-    except Exception:
-        return str(path)
+    if isinstance(path, Path):
+        try:
+            return str(path.resolve(strict=False))
+        except Exception:
+            return str(path)
+    return str(path)
 
 
 def _build_file_finding(
     *,
     prefix: str,
-    instance_root: Path,
+    instance_root: Any,
     instance: Instance,
-    full_path: Path,
+    full_path: Any,
     rel_path: str,
     filename: str,
     match: dict[str, Any],
@@ -137,33 +139,33 @@ class SuspiciousFilesAnalyzer:
                 continue
 
             prefix = cms_name.upper()
-            inst_root = normalize_instance_root(getattr(inst, "root_path", None))
-            if inst_root is None:
+            inst_root_raw = str(getattr(inst, "root_path", "") or "").strip()
+            if not inst_root_raw:
                 continue
 
-            if not inst_root.exists() or not inst_root.is_dir():
+            if ctx.fs is None or not ctx.fs.is_dir(inst_root_raw):
                 findings.append(
                     Finding(
                         id=f"{prefix}-SUSPICIOUS-INSTANCE-ROOT-INVALID",
                         kind="error",
-                        message=f"Instance root path is not a directory: {inst_root}",
+                        message=f"Instance root path is not a directory: {inst_root_raw}",
                         severity="low",
-                        instance_root=str(inst_root),
+                        instance_root=inst_root_raw,
                         metadata={"root_path": str(getattr(inst, "root_path", ""))},
                     )
                 )
                 continue
 
             seen_paths: set[str] = set()
-            git_dir = inst_root / ".git"
-            if git_dir.exists() and git_dir.is_dir():
+            git_dir = join_target_path(inst_root_raw, ".git")
+            if ctx.fs.is_dir(git_dir):
                 findings.append(
                     Finding(
                         id=f"{prefix}-SUSPICIOUS-GIT-DIR",
                         kind="suspicious",
                         message="Suspicious directory found: .git",
                         severity="medium",
-                        instance_root=str(inst_root),
+                        instance_root=inst_root_raw,
                         metadata={
                             "rule": "git_dir",
                             "file_kind": "git_dir",
@@ -187,19 +189,17 @@ class SuspiciousFilesAnalyzer:
                 by_topdir[top_dir(rel_path)] += 1
                 append_limited(examples, rel_path, limits.max_examples)
 
-            if git_dir.exists() and git_dir.is_dir():
+            if ctx.fs.is_dir(git_dir):
                 record_summary_entry(".git", "git_dir")
 
-            for dirpath, dirnames, filenames in os.walk(inst_root, topdown=True, followlinks=False):
-                _exclude_dirnames(dirnames, engine_cfg.excluded_dirs)
-
-                for filename in filenames:
-                    full_path = Path(dirpath) / filename
+            for entry in ctx.fs.walk(inst_root_raw, excluded_dirs=engine_cfg.excluded_dirs):
+                for filename in entry.filenames:
+                    full_path = join_target_path(entry.dirpath, filename)
                     path_key = _path_key(full_path)
                     if path_key in seen_paths:
                         continue
 
-                    rel_path = normalize_relative_path(full_path, inst_root)
+                    rel_path = relpath_target(full_path, inst_root_raw)
                     if rel_path is None:
                         continue
 
@@ -208,7 +208,7 @@ class SuspiciousFilesAnalyzer:
                         seen_paths.add(path_key)
                         finding = _build_file_finding(
                             prefix=prefix,
-                            instance_root=inst_root,
+                            instance_root=inst_root_raw,
                             instance=inst,
                             full_path=full_path,
                             rel_path=rel_path,
@@ -228,7 +228,7 @@ class SuspiciousFilesAnalyzer:
                         seen_paths.add(path_key)
                         finding = _build_file_finding(
                             prefix=prefix,
-                            instance_root=inst_root,
+                            instance_root=inst_root_raw,
                             instance=inst,
                             full_path=full_path,
                             rel_path=rel_path,
@@ -252,7 +252,7 @@ class SuspiciousFilesAnalyzer:
                     seen_paths.add(path_key)
                     finding = _build_file_finding(
                         prefix=prefix,
-                        instance_root=inst_root,
+                        instance_root=inst_root_raw,
                         instance=inst,
                         full_path=full_path,
                         rel_path=rel_path,
@@ -270,7 +270,7 @@ class SuspiciousFilesAnalyzer:
                         kind="suspicious",
                         message=f"Suspicious files summary for {cms_name}",
                         severity="medium",
-                        instance_root=str(inst_root),
+                        instance_root=inst_root_raw,
                         metadata={
                             "is_summary": True,
                             "count_total": summary_total,

@@ -2,20 +2,19 @@
 
 from __future__ import annotations
 
-import os
 import stat
 from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
-from typing import List
+from typing import Any, List
 
 from analyzers.cms.resolver import resolve_cms_rules
 from analyzers.common.component_resolution import component_metadata_payload, resolve_component_for_path
 from analyzers.common.config import get_analyzer_config, get_bool, get_int, get_list, is_cms_extension_enabled
 from analyzers.common.instance_iter import iter_instances
-from analyzers.common.path_utils import normalize_instance_root, normalize_relative_path
 from analyzers.common.summary import append_limited, compact_example, counter_to_dict
 from core.context import ScanContext
+from core.filesystem import join_target_path, relpath_target
 from core.models import Finding, Instance, Result
 
 
@@ -88,9 +87,9 @@ def _message_for_rule(rule: str, rel_path: str) -> str:
 def _build_findings_for_file(
     *,
     prefix: str,
-    instance_root: Path,
+    instance_root: Any,
     instance: Instance,
-    full_path: Path,
+    full_path: Any,
     rel_path: str,
     file_kind: str,
     world_readable_severity: str,
@@ -151,18 +150,18 @@ class FilePermissionsAnalyzer:
                 continue
 
             prefix = cms_name.upper()
-            inst_root = normalize_instance_root(getattr(inst, "root_path", None))
-            if inst_root is None:
+            inst_root_raw = str(getattr(inst, "root_path", "") or "").strip()
+            if not inst_root_raw:
                 continue
 
-            if not inst_root.exists() or not inst_root.is_dir():
+            if ctx.fs is None or not ctx.fs.is_dir(inst_root_raw):
                 findings.append(
                     Finding(
                         id=f"{prefix}-PERMISSIONS-INSTANCE-ROOT-INVALID",
                         kind="error",
-                        message=f"Instance root path is not a directory: {inst_root}",
+                        message=f"Instance root path is not a directory: {inst_root_raw}",
                         severity="low",
-                        instance_root=str(inst_root),
+                        instance_root=inst_root_raw,
                         metadata={"root_path": str(getattr(inst, "root_path", ""))},
                     )
                 )
@@ -178,29 +177,26 @@ class FilePermissionsAnalyzer:
             by_file_kind: Counter[str] = Counter()
             examples: list[dict[str, str]] = []
 
-            for dirpath, dirnames, filenames in os.walk(inst_root, topdown=True, followlinks=False):
-                _exclude_dirnames(dirnames, engine_cfg.excluded_dirs)
-
-                for filename in filenames:
-                    full_path = Path(dirpath) / filename
-                    rel_path = normalize_relative_path(full_path, inst_root)
+            for entry in ctx.fs.walk(inst_root_raw, excluded_dirs=engine_cfg.excluded_dirs):
+                for filename in entry.filenames:
+                    full_path = join_target_path(entry.dirpath, filename)
+                    rel_path = relpath_target(full_path, inst_root_raw)
                     if rel_path is None:
                         continue
                     matched = matcher(Path(rel_path))
                     if not matched:
                         continue
 
-                    if full_path.is_symlink():
+                    if ctx.fs.is_symlink(full_path):
                         continue
 
-                    try:
-                        mode = full_path.stat().st_mode
-                    except Exception:
+                    mode = ctx.fs.stat_mode(full_path)
+                    if mode is None:
                         continue
 
                     file_findings = _build_findings_for_file(
                         prefix=prefix,
-                        instance_root=inst_root,
+                        instance_root=inst_root_raw,
                         instance=inst,
                         full_path=full_path,
                         rel_path=rel_path,
@@ -230,7 +226,7 @@ class FilePermissionsAnalyzer:
                         kind="misconfig",
                         message=f"File permissions summary for {cms_name}",
                         severity="medium",
-                        instance_root=str(inst_root),
+                        instance_root=inst_root_raw,
                         metadata={
                             "is_summary": True,
                             "count_total": total_violations,
