@@ -105,12 +105,6 @@ class Scanner:
             for analyzer in analyzers:
                 analyzer_name = analyzer.__class__.__name__
                 analyzer_id = f"{analyzer.__class__.__module__}.{analyzer.__class__.__name__}"
-                if (
-                    str(getattr(ctx, "target_mode", "local") or "local") == "container"
-                    and analyzer.__class__.__module__ == "analyzers.engines.web_exposure"
-                ):
-                    logger.info(f"Skipping {analyzer_id} in container mode")
-                    continue
                 try:
                     new_findings = analyzer.run(ctx, result)
                     if new_findings:

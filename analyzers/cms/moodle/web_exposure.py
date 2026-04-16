@@ -41,6 +41,7 @@ from typing import Any, Optional
 from analyzers.common.config import get_analyzer_cms_config, get_bool, get_list
 from analyzers.common.path_utils import file_ext, normalize_posix_path, normalize_relative_config_path, normalize_relative_path
 from core.context import ScanContext
+from core.filesystem import is_container_path, join_target_path, normalize_container_path, relpath_target
 from core.models import Finding, Instance
 
 
@@ -150,20 +151,35 @@ def _is_sql_dump_like(name: str, rel_path: str) -> bool:
     return any(part in dump_like_path_tokens for part in parts)
 
 
-def _normalize_component_root(component_path: Any, inst_root: Path) -> Optional[tuple[Path, str]]:
+def _normalize_component_root(component_path: Any, inst_root: Any) -> Optional[tuple[Any, str]]:
     """Нормализует корень компонента для поиска Moodle component candidates."""
 
     if component_path is None or not str(component_path).strip():
         return None
 
+    root_text = str(inst_root).strip()
     raw_value = str(component_path).strip()
+    if is_container_path(root_text):
+        if is_container_path(raw_value):
+            component_root = normalize_container_path(raw_value)
+            rel_path = normalize_relative_config_path(relpath_target(component_root, root_text) or "")
+            if not rel_path:
+                return None
+            return component_root, rel_path
+
+        rel_path = normalize_relative_config_path(raw_value)
+        if not rel_path:
+            return None
+        return join_target_path(root_text, *PurePosixPath(rel_path).parts), rel_path
+
+    inst_root_path = inst_root if isinstance(inst_root, Path) else Path(str(inst_root)).expanduser()
     raw_path = Path(raw_value).expanduser()
     if raw_path.is_absolute():
         try:
             component_root = raw_path.resolve(strict=False)
         except Exception:
             component_root = raw_path
-        rel_path = normalize_relative_path(component_root, inst_root)
+        rel_path = normalize_relative_path(component_root, inst_root_path)
         rel_path = normalize_relative_config_path(rel_path or "")
         if not rel_path:
             return None
@@ -172,7 +188,7 @@ def _normalize_component_root(component_path: Any, inst_root: Path) -> Optional[
     rel_path = normalize_relative_config_path(raw_value)
     if not rel_path:
         return None
-    return inst_root.joinpath(*PurePosixPath(rel_path).parts), rel_path
+    return inst_root_path.joinpath(*PurePosixPath(rel_path).parts), rel_path
 
 
 def _service_file_kind(scope: str, php_file_type: str) -> str:
@@ -297,21 +313,24 @@ def classify_relative_path(rel_path: str) -> Optional[dict[str, Any]]:
     return None
 
 
-def iter_service_candidate_specs(inst: Instance, inst_root: Path) -> list[dict[str, Any]]:
+def iter_service_candidate_specs(inst: Instance, inst_root: Any, ctx: ScanContext | None = None) -> list[dict[str, Any]]:
     """Собирает root/component PHP service candidates Moodle, которые существуют на диске."""
 
     candidates: dict[str, dict[str, Any]] = {}
 
     def add_candidate(
         *,
-        file_path: Path,
+        file_path: Any,
         relative_path: str,
         scope: str,
         php_file_type: str,
     ) -> None:
         """Добавляет кандидата только один раз и только если локальный файл существует."""
 
-        if not file_path.exists() or not file_path.is_file():
+        if ctx is not None and ctx.fs is not None:
+            if not ctx.fs.is_file(str(file_path)):
+                return
+        elif not Path(str(file_path)).is_file():
             return
 
         key = f"{inst_root}|{file_path}"
@@ -330,7 +349,7 @@ def iter_service_candidate_specs(inst: Instance, inst_root: Path) -> list[dict[s
 
     for filename, php_file_type in (("config.php", "config_php"), ("version.php", "version_php")):
         add_candidate(
-            file_path=inst_root / filename,
+            file_path=join_target_path(inst_root, filename),
             relative_path=filename,
             scope="root",
             php_file_type=php_file_type,
@@ -344,7 +363,7 @@ def iter_service_candidate_specs(inst: Instance, inst_root: Path) -> list[dict[s
         component_root, component_rel_path = normalized
         for filename, php_file_type in (("config.php", "config_php"), ("version.php", "version_php")):
             add_candidate(
-                file_path=component_root / filename,
+                file_path=join_target_path(component_root, filename),
                 relative_path=PurePosixPath(component_rel_path, filename).as_posix(),
                 scope="component",
                 php_file_type=php_file_type,
@@ -382,7 +401,7 @@ def _normalized_component_payload(component_payload: Optional[dict[str, Any]]) -
 def build_service_finding(
     *,
     prefix: str,
-    instance_root: Path,
+    instance_root: Any,
     candidate: Any,
     url: str,
     http_result: Any,

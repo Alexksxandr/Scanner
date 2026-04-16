@@ -18,9 +18,10 @@ from analyzers.cms.resolver import resolve_cms_rules
 from analyzers.common.component_resolution import component_metadata_payload, resolve_component_for_path
 from analyzers.common.config import get_analyzer_config, get_bool, get_float, get_int, get_list, is_cms_extension_enabled
 from analyzers.common.instance_iter import iter_instances
-from analyzers.common.path_utils import normalize_instance_root, normalize_relative_config_path, normalize_relative_path
+from analyzers.common.path_utils import normalize_instance_root, normalize_relative_config_path
 from analyzers.common.summary import append_limited, compact_example, counter_to_dict
 from core.context import ScanContext
+from core.filesystem import is_container_path, join_target_path, normalize_container_path, relpath_target
 from core.models import Finding, Instance, Result
 
 logger = logging.getLogger("analyzers.engines.web_exposure")
@@ -55,7 +56,7 @@ class _Candidate:
     """Static-like кандидат, который можно подтвердить сравнением содержимого."""
 
     instance_root: str
-    file_path: Path
+    file_path: Any
     relative_path: str
     rule: _FileRule
     sources: set[str] = field(default_factory=set)
@@ -74,7 +75,7 @@ class _ServiceCandidate:
     """Service-like PHP-кандидат для HTTP probing, поставляемый CMS extension-ом."""
 
     instance_root: str
-    file_path: Path
+    file_path: Any
     relative_path: str
     scope: str
     php_file_type: str
@@ -236,11 +237,12 @@ def _parse_content_length(value: Any) -> Optional[int]:
     return parsed if parsed >= 0 else None
 
 
-def _read_local_bytes(path: Path, max_bytes: int) -> bytes:
-    """Читает не более ``max_bytes`` байт из локального файла-кандидата."""
+def _read_target_bytes(ctx: ScanContext, path: Any, max_bytes: int) -> bytes:
+    """Читает не более ``max_bytes`` байт из target filesystem."""
 
-    with path.open("rb") as fh:
-        return fh.read(max_bytes)
+    if ctx.fs is None:
+        return b""
+    return ctx.fs.read_bytes(str(path), max_bytes=max_bytes)
 
 
 def _normalize_text_content(data: bytes) -> bytes:
@@ -330,13 +332,15 @@ def _response_read_limit(local_size: int, max_compare_bytes: int, binary: bool) 
     return max(max_compare_bytes * 2, 1)
 
 
-def _candidate_key(instance_root: str, file_path: Path) -> str:
+def _candidate_key(instance_root: str, file_path: Any) -> str:
     """Строит стабильный ключ дедупликации для candidate file path."""
 
-    try:
-        return f"{instance_root}|{file_path.resolve(strict=False)}"
-    except Exception:
-        return f"{instance_root}|{file_path}"
+    if isinstance(file_path, Path):
+        try:
+            return f"{instance_root}|{file_path.resolve(strict=False)}"
+        except Exception:
+            return f"{instance_root}|{file_path}"
+    return f"{instance_root}|{file_path}"
 
 
 def _candidate_url_key(candidate: _Candidate, url: str) -> str:
@@ -351,7 +355,7 @@ def _service_candidate_url_key(candidate: _ServiceCandidate, url: str) -> str:
     return f"{candidate.instance_root}|{candidate.file_path}|{url}"
 
 
-def _component_payload(instance: Instance, instance_root: Path, file_path: Path) -> dict[str, Any]:
+def _component_payload(instance: Instance, instance_root: Any, file_path: Any) -> dict[str, Any]:
     """Разрешает привязку к компоненту для candidate file path."""
 
     component = resolve_component_for_path(instance, file_path)
@@ -361,7 +365,7 @@ def _component_payload(instance: Instance, instance_root: Path, file_path: Path)
 def _verified_static_finding(
     *,
     prefix: str,
-    instance_root: Path,
+    instance_root: Any,
     instance: Instance,
     candidate: _Candidate,
     url: str,
@@ -406,10 +410,57 @@ def _verified_static_finding(
     )
 
 
+def _instance_root_value(raw_root: Any) -> str | None:
+    raw = str(raw_root or "").strip()
+    if not raw:
+        return None
+    if is_container_path(raw):
+        return normalize_container_path(raw)
+    normalized = normalize_instance_root(raw)
+    return str(normalized) if normalized is not None else None
+
+
+def _target_file_path(inst_root: str, raw_path: Any) -> str:
+    raw = str(raw_path or "").strip()
+    if not raw:
+        return inst_root
+    if is_container_path(inst_root):
+        if is_container_path(raw):
+            return normalize_container_path(raw)
+        return join_target_path(inst_root, *PurePosixPath(raw.replace("\\", "/")).parts)
+
+    path = Path(raw).expanduser()
+    if path.is_absolute():
+        return str(path)
+    return str(Path(inst_root).joinpath(*PurePosixPath(raw.replace("\\", "/")).parts))
+
+
+def _relative_to_instance(file_path: Any, inst_root: str) -> str:
+    return normalize_relative_config_path(relpath_target(file_path, inst_root) or "")
+
+
+def _has_explicit_web_host(ctx: ScanContext) -> bool:
+    if str(getattr(ctx, "target_mode", "local") or "local") != "container":
+        return True
+
+    metadata = getattr(ctx, "target_metadata", None)
+    if not isinstance(metadata, dict):
+        return True
+
+    if metadata.get("host_provided") is True:
+        return True
+    if metadata.get("host_provided") is False:
+        return False
+
+    container_name = str(metadata.get("container_name", "") or "").strip()
+    host = str(getattr(ctx, "host", "") or "").strip()
+    return bool(host and host != container_name)
+
+
 def _collect_static_candidates(
     ctx: ScanContext,
     result: Result,
-    inst_root: Path,
+    inst_root: str,
     engine_cfg: _EngineConfig,
     rules_module: ModuleType,
 ) -> list[_Candidate]:
@@ -423,7 +474,7 @@ def _collect_static_candidates(
         if getattr(finding, "kind", "") != "suspicious":
             continue
 
-        finding_root = normalize_instance_root(getattr(finding, "instance_root", None))
+        finding_root = _instance_root_value(getattr(finding, "instance_root", None))
         if finding_root != inst_root:
             continue
 
@@ -432,17 +483,15 @@ def _collect_static_candidates(
         if not raw_path:
             continue
 
-        file_path = Path(str(raw_path)).expanduser()
-        if not file_path.is_absolute():
-            file_path = inst_root / file_path
+        file_path = _target_file_path(inst_root, raw_path)
 
         metadata = getattr(finding, "metadata", {}) or {}
         rel_path = normalize_relative_config_path(metadata.get("relative_path", ""))
         if not rel_path:
-            rel_path = normalize_relative_path(file_path, inst_root) or ""
+            rel_path = _relative_to_instance(file_path, inst_root)
         if not rel_path:
             continue
-        if not file_path.exists() or not file_path.is_file():
+        if ctx.fs is None or not ctx.fs.is_file(str(file_path)):
             continue
 
         rule = None
@@ -474,8 +523,8 @@ def _collect_static_candidates(
             continue
         seen_default_paths.add(rel_path)
 
-        file_path = inst_root.joinpath(*PurePosixPath(rel_path).parts)
-        if not file_path.exists() or not file_path.is_file():
+        file_path = join_target_path(inst_root, *PurePosixPath(rel_path).parts)
+        if ctx.fs is None or not ctx.fs.is_file(str(file_path)):
             continue
         if not callable(classifier):
             continue
@@ -514,7 +563,7 @@ def _collect_static_candidates(
 def _collect_service_candidates(
     ctx: ScanContext,
     inst: Instance,
-    inst_root: Path,
+    inst_root: str,
     engine_cfg: _EngineConfig,
     rules_module: ModuleType,
 ) -> list[_ServiceCandidate]:
@@ -525,23 +574,26 @@ def _collect_service_candidates(
         return []
 
     candidates: dict[str, _ServiceCandidate] = {}
-    for spec in builder(inst, inst_root) or []:
+    try:
+        raw_specs = builder(inst, inst_root, ctx)
+    except TypeError:
+        raw_specs = builder(inst, Path(inst_root)) if not is_container_path(inst_root) else []
+
+    for spec in raw_specs or []:
         if not isinstance(spec, dict):
             continue
         raw_file_path = spec.get("file_path")
         if raw_file_path is None:
             continue
 
-        file_path = Path(str(raw_file_path)).expanduser()
-        if not file_path.is_absolute():
-            file_path = inst_root / file_path
+        file_path = _target_file_path(inst_root, raw_file_path)
 
         rel_path = normalize_relative_config_path(spec.get("relative_path", ""))
         if not rel_path:
-            rel_path = normalize_relative_path(file_path, inst_root) or ""
+            rel_path = _relative_to_instance(file_path, inst_root)
         if not rel_path:
             continue
-        if not file_path.exists() or not file_path.is_file():
+        if ctx.fs is None or not ctx.fs.is_file(str(file_path)):
             continue
 
         scope = str(spec.get("scope", "")).strip() or "root"
@@ -596,6 +648,10 @@ class WebExposureAnalyzer:
     def run(self, ctx: ScanContext, result: Result) -> list[Finding]:
         """Запускает web exposure checks для каждого включённого CMS-инстанса."""
 
+        if not _has_explicit_web_host(ctx):
+            logger.info("Skipping web exposure in container mode because --host was not provided")
+            return []
+
         engine_cfg = _get_engine_config(ctx)
         findings: list[Finding] = []
 
@@ -605,17 +661,19 @@ class WebExposureAnalyzer:
                 continue
             if not is_cms_extension_enabled(ctx, "web_exposure", cms_name):
                 continue
+            if ctx.fs is None:
+                continue
 
             rules_module = resolve_cms_rules(cms_name, "web_exposure")
             if rules_module is None:
                 continue
 
             prefix = cms_name.upper()
-            inst_root = normalize_instance_root(getattr(inst, "root_path", None))
+            inst_root = _instance_root_value(getattr(inst, "root_path", None))
             if inst_root is None:
                 continue
 
-            if not inst_root.exists() or not inst_root.is_dir():
+            if not ctx.fs.is_dir(inst_root):
                 findings.append(
                     Finding(
                         id=f"{prefix}-WEB-EXPOSURE-INSTANCE-ROOT-INVALID",
@@ -633,14 +691,13 @@ class WebExposureAnalyzer:
             service_candidates = _collect_service_candidates(ctx, inst, inst_root, engine_cfg, rules_module)
 
             for candidate in candidates:
-                try:
-                    local_size = int(candidate.file_path.stat().st_size)
-                except Exception:
+                local_size = ctx.fs.stat_size(str(candidate.file_path))
+                if local_size is None:
                     continue
 
                 compare_limit = min(local_size, engine_cfg.max_compare_bytes)
                 try:
-                    local_bytes = _read_local_bytes(candidate.file_path, compare_limit)
+                    local_bytes = _read_target_bytes(ctx, candidate.file_path, compare_limit)
                 except Exception as exc:
                     logger.info(
                         f"Failed to read candidate file {candidate.file_path}: {type(exc).__name__}: {exc}"
@@ -696,14 +753,13 @@ class WebExposureAnalyzer:
                 build_service_finding = None
 
             for candidate in service_candidates:
-                try:
-                    local_size = int(candidate.file_path.stat().st_size)
-                except Exception:
+                local_size = ctx.fs.stat_size(str(candidate.file_path))
+                if local_size is None:
                     continue
 
                 compare_limit = min(local_size, engine_cfg.max_compare_bytes)
                 try:
-                    local_bytes = _read_local_bytes(candidate.file_path, compare_limit)
+                    local_bytes = _read_target_bytes(ctx, candidate.file_path, compare_limit)
                 except Exception as exc:
                     logger.info(
                         f"Failed to read PHP candidate file {candidate.file_path}: {type(exc).__name__}: {exc}"

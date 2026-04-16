@@ -6,8 +6,10 @@ from unittest import TestCase
 from unittest.mock import Mock, patch
 
 import main
+from analyzers.engines.web_exposure import WebExposureAnalyzer, _HttpResult
 from core.commands import CommandResult
-from core.models import Result
+from core.context import ScanContext
+from core.models import Instance, Result
 from inventory.cms.moodle.inventory import MoodlePluginsSource
 
 
@@ -22,6 +24,25 @@ class _FakeContainerFS:
 class _FakeInventoryFS:
     def exists(self, path: str) -> bool:
         return path == "/var/www/html/admin/cli/uninstall_plugins.php"
+
+
+class _FakeWebFS:
+    def __init__(self) -> None:
+        self.files = {"/bitnami/moodle/.env": b"APP_KEY=secret\n"}
+
+    def is_dir(self, path: str) -> bool:
+        return path == "/bitnami/moodle"
+
+    def is_file(self, path: str) -> bool:
+        return path in self.files
+
+    def stat_size(self, path: str) -> int | None:
+        data = self.files.get(path)
+        return len(data) if data is not None else None
+
+    def read_bytes(self, path: str, max_bytes: int | None = None) -> bytes:
+        data = self.files[path]
+        return data if max_bytes is None else data[:max_bytes]
 
 
 class _RecordingExecutor:
@@ -44,6 +65,7 @@ class ContainerModeTests(TestCase):
                 self.assertEqual(ctx.root, "/var/www/html")
                 self.assertEqual(ctx.target_mode, "container")
                 self.assertEqual(ctx.target_metadata["container_name"], "moodle")
+                self.assertFalse(ctx.target_metadata["host_provided"])
                 return Result(
                     status="ok",
                     host=ctx.host,
@@ -86,5 +108,84 @@ class ContainerModeTests(TestCase):
             self.assertEqual(data["parsed"], ["mod_forum", "local_demo"])
             self.assertEqual(
                 executor.calls,
-                [(["php", "admin/cli/uninstall_plugins.php", "--show-all"], "/var/www/html", 30)],
+                [([source.php_cmd, "admin/cli/uninstall_plugins.php", "--show-all"], "/var/www/html", 30)],
             )
+
+    def test_web_exposure_compares_http_body_with_container_file_from_fs(self) -> None:
+        ctx = ScanContext(
+            host="moodle.example.test",
+            root="/bitnami/moodle",
+            config={
+                "analyzers": {
+                    "web_exposure": {
+                        "schemes": ["http"],
+                        "cms": {
+                            "moodle": {
+                                "enabled": True,
+                                "default_paths": [".env"],
+                            }
+                        },
+                    }
+                }
+            },
+            config_path=Path("scanner.yml"),
+            target_mode="container",
+            fs=_FakeWebFS(),
+            executor=Mock(),
+            target_metadata={"container_name": "moodle", "host_provided": True},
+        )
+        result = Result(
+            status="ok",
+            host=ctx.host,
+            root=str(ctx.root),
+            cms_data={"moodle": [Instance(cms_name="moodle", root_path="/bitnami/moodle")]},
+        )
+
+        with patch(
+            "analyzers.engines.web_exposure._request_url",
+            return_value=_HttpResult(
+                status_code=200,
+                content_type="text/plain",
+                content_length=15,
+                final_url="http://moodle.example.test/.env",
+                body=b"APP_KEY=secret\n",
+                truncated=False,
+            ),
+        ):
+            findings = WebExposureAnalyzer().run(ctx, result)
+
+        regular = [finding for finding in findings if finding.id == "MOODLE-WEB-EXPOSURE-ENV"]
+        self.assertEqual(len(regular), 1)
+        self.assertEqual(regular[0].evidence["path"], "/bitnami/moodle/.env")
+        self.assertEqual(regular[0].metadata["relative_path"], ".env")
+
+    def test_web_exposure_skips_container_mode_when_host_was_not_provided(self) -> None:
+        ctx = ScanContext(
+            host="moodle",
+            root="/bitnami/moodle",
+            config={
+                "analyzers": {
+                    "web_exposure": {
+                        "schemes": ["http"],
+                        "cms": {"moodle": {"enabled": True, "default_paths": [".env"]}},
+                    }
+                }
+            },
+            config_path=Path("scanner.yml"),
+            target_mode="container",
+            fs=_FakeWebFS(),
+            executor=Mock(),
+            target_metadata={"container_name": "moodle", "host_provided": False},
+        )
+        result = Result(
+            status="ok",
+            host=ctx.host,
+            root=str(ctx.root),
+            cms_data={"moodle": [Instance(cms_name="moodle", root_path="/bitnami/moodle")]},
+        )
+
+        with patch("analyzers.engines.web_exposure._request_url") as request_url:
+            findings = WebExposureAnalyzer().run(ctx, result)
+
+        self.assertEqual(findings, [])
+        request_url.assert_not_called()

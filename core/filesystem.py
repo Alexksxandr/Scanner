@@ -26,11 +26,13 @@ class FilesystemAdapter(Protocol):
 
     def read_text(self, path: str, encoding: str = "utf-8", errors: str = "ignore") -> str: ...
 
-    def read_bytes(self, path: str) -> bytes: ...
+    def read_bytes(self, path: str, max_bytes: int | None = None) -> bytes: ...
 
     def walk(self, root: str, *, excluded_dirs: frozenset[str] | None = None) -> Iterable[WalkEntry]: ...
 
     def stat_mode(self, path: str) -> int | None: ...
+
+    def stat_size(self, path: str) -> int | None: ...
 
 
 def is_container_path(path: object) -> bool:
@@ -111,8 +113,11 @@ class LocalFilesystemAdapter:
     def read_text(self, path: str, encoding: str = "utf-8", errors: str = "ignore") -> str:
         return Path(path).read_text(encoding=encoding, errors=errors)
 
-    def read_bytes(self, path: str) -> bytes:
-        return Path(path).read_bytes()
+    def read_bytes(self, path: str, max_bytes: int | None = None) -> bytes:
+        if max_bytes is None:
+            return Path(path).read_bytes()
+        with Path(path).open("rb") as fh:
+            return fh.read(max(max_bytes, 0))
 
     def walk(self, root: str, *, excluded_dirs: frozenset[str] | None = None) -> Iterable[WalkEntry]:
         for dirpath, dirnames, filenames in os.walk(Path(root), topdown=True, followlinks=False):
@@ -126,6 +131,12 @@ class LocalFilesystemAdapter:
             return patched_mode
         try:
             return Path(path).stat().st_mode
+        except Exception:
+            return None
+
+    def stat_size(self, path: str) -> int | None:
+        try:
+            return os.path.getsize(path)
         except Exception:
             return None
 
@@ -150,8 +161,12 @@ class DockerFilesystemAdapter:
     def read_text(self, path: str, encoding: str = "utf-8", errors: str = "ignore") -> str:
         return self.read_bytes(path).decode(encoding, errors=errors)
 
-    def read_bytes(self, path: str) -> bytes:
-        proc = self._run(["cat", "--", normalize_container_path(path)], text=False)
+    def read_bytes(self, path: str, max_bytes: int | None = None) -> bytes:
+        target = normalize_container_path(path)
+        if max_bytes is None:
+            proc = self._run(["cat", "--", target], text=False)
+        else:
+            proc = self._run(["head", "-c", str(max(max_bytes, 0)), "--", target], text=False)
         if proc.returncode != 0:
             raise FileNotFoundError(proc.stderr.decode("utf-8", errors="replace") if isinstance(proc.stderr, bytes) else proc.stderr)
         return proc.stdout if isinstance(proc.stdout, bytes) else bytes(proc.stdout)
@@ -217,6 +232,19 @@ class DockerFilesystemAdapter:
             return int(text[0], 8)
         except ValueError:
             return None
+
+    def stat_size(self, path: str) -> int | None:
+        proc = self._run(["stat", "-c", "%s", normalize_container_path(path)], text=True)
+        if proc.returncode != 0:
+            return None
+        text = str(proc.stdout or "").strip().splitlines()
+        if not text:
+            return None
+        try:
+            size = int(text[0])
+        except ValueError:
+            return None
+        return size if size >= 0 else None
 
     def _test(self, flag: str, path: str) -> bool:
         proc = self._run(["test", flag, normalize_container_path(path)], text=True)

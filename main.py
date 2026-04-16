@@ -74,6 +74,7 @@ def _build_parser() -> argparse.ArgumentParser:
 def _build_target_context(args: argparse.Namespace) -> dict[str, Any]:
     container_name = str(args.container or "").strip()
     if container_name:
+        explicit_host = str(args.host or "").strip()
         root = normalize_container_path(args.root)
         if not root.startswith("/"):
             raise InvalidRootError(
@@ -104,9 +105,10 @@ def _build_target_context(args: argparse.Namespace) -> dict[str, Any]:
                 "container_name": container_name,
             },
             "container_name": container_name,
+            "host_provided": bool(explicit_host),
         }
         return {
-            "host": str(args.host or container_name).strip(),
+            "host": explicit_host or container_name,
             "root": root,
             "target_mode": "container",
             "fs": fs,
