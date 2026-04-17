@@ -6,10 +6,10 @@ cms:
 
 analyzers:
   enabled:
-    - analyzers.engines.suspicious_files:SuspiciousFilesAnalyzer
-    - analyzers.engines.file_permissions:FilePermissionsAnalyzer
-    - analyzers.engines.web_exposure:WebExposureAnalyzer
-    - analyzers.cms.moodle.core_vulns:CoreVulnerabilitiesAnalyzer
+    #- analyzers.engines.suspicious_files:SuspiciousFilesAnalyzer
+    #- analyzers.engines.file_permissions:FilePermissionsAnalyzer
+    #- analyzers.engines.web_exposure:WebExposureAnalyzer
+    #- analyzers.cms.moodle.core_vulns:CoreVulnerabilitiesAnalyzer
 
   suspicious_files:
     max_examples: 20

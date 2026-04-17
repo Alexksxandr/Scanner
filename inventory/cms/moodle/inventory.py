@@ -24,7 +24,7 @@ class MoodlePluginsSource:
     def __init__(
         self,
         moodle_root: str,
-        php_cmd: str = "/opt/bitnami/php/bin/php",
+        php_cmd: str = "php",
         script_rel: str = "admin/cli/uninstall_plugins.php",
         data_dir: str = "runtime/scans",
         fs: FilesystemAdapter | None = None,
