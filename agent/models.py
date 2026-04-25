@@ -40,6 +40,8 @@ class JobStatusResponse(BaseModel):
     started_at: str | None = None
     finished_at: str | None = None
     error: str | None = None
+    report_path: str | None = None
+    html_path: str | None = None
 
 
 class JobResultResponse(BaseModel):

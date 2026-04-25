@@ -56,7 +56,10 @@ class ScannerAgentTests(TestCase):
 
             status = client.get(f"/jobs/{job_id}")
             self.assertEqual(status.status_code, 200)
-            self.assertEqual(status.json()["status"], "finished")
+            status_body = status.json()
+            self.assertEqual(status_body["status"], "finished")
+            self.assertTrue(status_body["report_path"].replace("\\", "/").endswith(f"{job_id}/report.json"))
+            self.assertTrue(status_body["html_path"].replace("\\", "/").endswith(f"{job_id}/report.html"))
 
             result = client.get(f"/jobs/{job_id}/result")
             self.assertEqual(result.status_code, 200)
@@ -66,8 +69,14 @@ class ScannerAgentTests(TestCase):
             self.assertEqual(body["result"]["target_metadata"]["container_name"], "moodle")
 
             report_path = Path(tmp_dir) / "jobs" / job_id / "report.json"
+            html_path = Path(tmp_dir) / "jobs" / job_id / "report.html"
             self.assertTrue(report_path.exists())
+            self.assertTrue(html_path.exists())
             self.assertEqual(json.loads(report_path.read_text(encoding="utf-8"))["status"], "ok")
+
+            report = client.get(f"/jobs/{job_id}/report")
+            self.assertEqual(report.status_code, 200)
+            self.assertIn("CMS Security Scan Report", report.text)
 
         self.assertEqual(calls[0]["container"], "moodle")
         self.assertEqual(calls[0]["root"], "/bitnami/moodle")
@@ -80,7 +89,11 @@ class ScannerAgentTests(TestCase):
         pending_result = client.get(f"/jobs/{pending.job_id}/result")
         self.assertEqual(pending_result.status_code, 409)
         self.assertEqual(pending_result.json()["detail"]["status"], "queued")
+        pending_report = client.get(f"/jobs/{pending.job_id}/report")
+        self.assertEqual(pending_report.status_code, 409)
+        self.assertEqual(pending_report.json()["detail"]["status"], "queued")
 
         self.assertEqual(client.get("/jobs/missing").status_code, 404)
         self.assertEqual(client.get("/jobs/missing/result").status_code, 404)
+        self.assertEqual(client.get("/jobs/missing/report").status_code, 404)
         self.assertEqual(client.post("/scan", json={"root": "/bitnami/moodle"}).status_code, 422)

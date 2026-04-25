@@ -34,6 +34,8 @@ class ScanJob:
             "started_at": self.started_at.isoformat() if self.started_at else None,
             "finished_at": self.finished_at.isoformat() if self.finished_at else None,
             "error": self.error,
+            "report_path": self.report_path,
+            "html_path": self.html_report_path,
         }
 
 

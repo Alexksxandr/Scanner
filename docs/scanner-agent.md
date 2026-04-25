@@ -54,13 +54,31 @@ curl -X POST http://localhost:8081/scan \
 curl http://localhost:8081/jobs/<job_id>
 ```
 
+В статусе job теперь доступны и пути к локальным артефактам agent:
+
+```json
+{
+  "job_id": "...",
+  "status": "finished",
+  "report_path": "/app/runtime/jobs/<job_id>/report.json",
+  "html_path": "/app/runtime/jobs/<job_id>/report.html"
+}
+```
+
 Получить результат:
 
 ```bash
 curl http://localhost:8081/jobs/<job_id>/result
 ```
 
+Получить HTML-отчёт:
+
+```bash
+curl http://localhost:8081/jobs/<job_id>/report
+```
+
 Если job ещё не завершена, endpoint результата вернёт `409` со статусом job.
+Для HTML-отчёта логика такая же: незавершённая job вернёт `409`, отсутствующий HTML-файл вернёт `404`.
 
 ## Результаты
 

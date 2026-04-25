@@ -3,6 +3,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException
+from fastapi.responses import FileResponse
 
 from agent.models import JobResultResponse, JobStatusResponse, ScanCreatedResponse, ScanRequest
 from agent.service import ScannerAgentService
@@ -40,6 +41,27 @@ def create_app(*, service: ScannerAgentService | None = None, jobs_root: str | P
                 detail={"job_id": job.job_id, "status": job.status, "error": job.error},
             )
         return {"job_id": job.job_id, "status": "finished", "result": job.result or {}}
+
+    @app.get("/jobs/{job_id}/report")
+    def get_job_report(job_id: str) -> FileResponse:
+        job = app.state.agent_service.get_job(job_id)
+        if job is None:
+            raise HTTPException(status_code=404, detail="job not found")
+        if job.status != "finished":
+            raise HTTPException(
+                status_code=409,
+                detail={"job_id": job.job_id, "status": job.status, "error": job.error},
+            )
+
+        html_path = str(getattr(job, "html_report_path", None) or "").strip()
+        if not html_path:
+            raise HTTPException(status_code=404, detail="HTML report is not available for this job.")
+
+        path = Path(html_path)
+        if not path.exists() or not path.is_file():
+            raise HTTPException(status_code=404, detail="HTML report is not available for this job.")
+
+        return FileResponse(path, media_type="text/html; charset=utf-8", filename=f"{job.job_id}.html")
 
     return app
 
