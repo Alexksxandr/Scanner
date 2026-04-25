@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import json
 import logging
-import shutil
 import threading
 import time
 from datetime import datetime, timezone
@@ -111,7 +110,7 @@ class ScannerAgentRunner:
                     if not isinstance(result, dict):
                         raise ScannerAgentClientError("Scanner agent result has an unexpected structure")
                     self._write_result_artifacts(record, result)
-                    self._write_html_artifact(record, agent_job_id)
+                    self._download_html_artifact(record, agent_job_id)
                     updated = self.store.update_scan(
                         scan_id,
                         status="finished",
@@ -154,16 +153,23 @@ class ScannerAgentRunner:
         json_path.parent.mkdir(parents=True, exist_ok=True)
         json_path.write_text(json.dumps(result, indent=2, ensure_ascii=False), encoding="utf-8")
 
-    def _write_html_artifact(self, record: ScanRecord, agent_job_id: str) -> None:
-        source = self.store.agent_job_html_path(agent_job_id)
-        if not source.exists():
-            self._append_log(record.stdout_log_path, f"Agent HTML report is not available yet: {source}")
+    def _download_html_artifact(self, record: ScanRecord, agent_job_id: str) -> None:
+        target = Path(record.html_report_path or self.store.scan_dir(record.scan_id) / "result.html")
+        try:
+            content = self.agent_client.get_job_report(agent_job_id)
+        except ScannerAgentClientError as exc:
+            self._append_log(record.stdout_log_path, f"Agent HTML report is not available via API: {exc}")
+            source = self.store.agent_job_html_path(agent_job_id)
+            if not source.exists():
+                return
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(source.read_bytes())
+            self._append_log(record.stdout_log_path, f"Copied HTML report from shared storage to {target}")
             return
 
-        target = Path(record.html_report_path or self.store.scan_dir(record.scan_id) / "result.html")
         target.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(source, target)
-        self._append_log(record.stdout_log_path, f"Copied HTML report to {target}")
+        target.write_bytes(content)
+        self._append_log(record.stdout_log_path, f"Downloaded HTML report to {target}")
 
     @staticmethod
     def _append_log(raw_path: str | None, message: str) -> None:

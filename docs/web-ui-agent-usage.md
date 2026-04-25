@@ -7,6 +7,8 @@
 - `web UI` работает как клиент `scanner-agent`;
 - пользователь запускает scan из браузера и смотрит результат в UI.
 
+Этот сценарий поддерживает размещение `scanner-agent` и `web UI` на разных серверах. Для HTML-отчёта `web UI` использует HTTP endpoint агента, а не прямой доступ к файловой системе агента.
+
 ## Что запускается
 
 Нужно поднять два контейнера:
@@ -106,6 +108,7 @@ http://localhost:8000
 - браузер обращается к `web UI`;
 - backend `web UI` вызывает `scanner-agent` по адресу из `SCANNER_AGENT_BASE_URL`;
 - `scanner-agent` запускает scan job и опрашивается `web UI`;
+- HTML-отчёт забирается из `scanner-agent` через API endpoint `/jobs/{job_id}/report`;
 - результат сохраняется:
   - у agent в `runtime/jobs/<job_id>/`
   - у UI в `runtime/scans/<scan_id>/`
@@ -201,6 +204,7 @@ runtime/scans/<scan_id>/
 - `Root` должен быть путём внутри целевого контейнера, а не на хосте.
 - `SCANNER_AGENT_BASE_URL` задаётся для `web UI` и не должен быть захардкожен в коде.
 - `web UI` не требует Docker socket.
+- `web UI` не требует прямого доступа к `runtime/jobs` на сервере агента.
 - Если agent недоступен, UI покажет понятную ошибку вместо запуска scan.
 
 ## Отладка

@@ -17,6 +17,9 @@ class _FakeAgentClient:
     def health(self):
         return {"status": "ok"}
 
+    def get_job_report(self, _job_id: str):
+        return b"<html><body>Full report</body></html>"
+
 
 class _FailingAgentClient:
     def health(self):
@@ -51,8 +54,6 @@ class WebAppRoutesTests(TestCase):
                 record.scan_id,
                 agent_job_id="agent-job-1",
             )
-            agent_html_path = store.agent_job_html_path("agent-job-1")
-            agent_html_path.parent.mkdir(parents=True, exist_ok=True)
             Path(record.json_report_path or "").write_text(
                 json.dumps(
                     {
@@ -87,7 +88,6 @@ class WebAppRoutesTests(TestCase):
                 ),
                 encoding="utf-8",
             )
-            agent_html_path.write_text("<html><body>Full report</body></html>", encoding="utf-8")
             store.update_scan(
                 record.scan_id,
                 status="finished",

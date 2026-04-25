@@ -184,7 +184,9 @@ async def _parse_form(request: Request) -> dict[str, str]:
 
 
 def _scan_view(record: ScanRecord, summary: ResultSummary, store) -> dict[str, Any]:
-    html_available = store.resolve_html_report_path(record) is not None
+    html_available = store.resolve_html_report_path(record) is not None or bool(
+        record.agent_job_id and record.status in {"finished", "completed"}
+    )
     json_available = _path_exists(record.json_report_path)
     return {
         "scan_id": record.scan_id,

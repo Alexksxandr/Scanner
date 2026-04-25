@@ -22,6 +22,7 @@ class _FakeAgentClient:
         self.status_sequence = status_sequence or []
         self.result_payload = result_payload or {"job_id": "job-1", "status": "finished", "result": {}}
         self.status_calls = 0
+        self.report_content = b"<html><body>agent report</body></html>"
 
     def create_scan_job(self, **_kwargs):
         return dict(self.create_response)
@@ -33,6 +34,9 @@ class _FakeAgentClient:
 
     def get_job_result(self, _job_id: str):
         return dict(self.result_payload)
+
+    def get_job_report(self, _job_id: str):
+        return self.report_content
 
 
 class WebServicesTests(TestCase):
@@ -158,9 +162,6 @@ class WebServicesTests(TestCase):
                 root="/bitnami/moodle",
                 config_path=str(base_dir / "scanner.yml"),
             )
-            agent_html = store.agent_job_html_path("job-1")
-            agent_html.parent.mkdir(parents=True, exist_ok=True)
-            agent_html.write_text("<html><body>agent report</body></html>", encoding="utf-8")
             client = _FakeAgentClient(
                 status_sequence=[
                     {"job_id": "job-1", "status": "running", "started_at": "2026-04-25T10:00:00+00:00", "finished_at": None, "error": None},
@@ -183,6 +184,7 @@ class WebServicesTests(TestCase):
             self.assertTrue(Path(record.json_report_path or "").exists())
             self.assertTrue(Path(record.html_report_path or "").exists())
             self.assertIn("agent report", Path(record.html_report_path or "").read_text(encoding="utf-8"))
+            self.assertIn("Downloaded HTML report", Path(record.stdout_log_path or "").read_text(encoding="utf-8"))
             self.assertIn("finished successfully", Path(record.stdout_log_path or "").read_text(encoding="utf-8"))
 
     def test_agent_scan_runner_marks_failed_run_and_keeps_error_message(self) -> None:

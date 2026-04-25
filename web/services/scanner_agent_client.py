@@ -50,6 +50,9 @@ class ScannerAgentClient:
     def get_job_result(self, job_id: str) -> dict[str, Any]:
         return self._request("GET", f"/jobs/{job_id}/result")
 
+    def get_job_report(self, job_id: str) -> bytes:
+        return self._request_bytes("GET", f"/jobs/{job_id}/report")
+
     def _request(
         self,
         method: str,
@@ -76,6 +79,24 @@ class ScannerAgentClient:
         if not isinstance(payload, dict):
             raise ScannerAgentClientError("Scanner agent returned an unexpected response structure")
         return payload
+
+    def _request_bytes(
+        self,
+        method: str,
+        path: str,
+    ) -> bytes:
+        try:
+            with httpx.Client(base_url=self.base_url, timeout=self.timeout) as client:
+                response = client.request(method, path)
+        except httpx.TimeoutException as exc:
+            raise ScannerAgentClientError("Scanner agent request timed out") from exc
+        except httpx.HTTPError as exc:
+            raise ScannerAgentClientError(f"Scanner agent request failed: {type(exc).__name__}: {exc}") from exc
+
+        if response.is_error:
+            raise ScannerAgentClientError(_error_message(response), status_code=response.status_code)
+
+        return response.content
 
 
 def _error_message(response: httpx.Response) -> str:
