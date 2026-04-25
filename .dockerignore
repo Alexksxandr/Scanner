@@ -18,11 +18,12 @@ __pycache__
 
 runtime/reports
 runtime/scans
+runtime/jobs
 runtime/**/*.log
 runtime/**/*.tmp
 
 tests
 *.pytest_cache
 
-Dockerfile
+Dockerfile*
 .dockerignore

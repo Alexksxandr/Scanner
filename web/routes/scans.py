@@ -9,6 +9,7 @@ from fastapi import APIRouter, Request
 from fastapi.responses import RedirectResponse
 
 from web.schemas import ResultSummary, ScanRecord
+from web.services.scanner_agent_client import ScannerAgentClientError
 
 router = APIRouter()
 
@@ -18,14 +19,15 @@ async def dashboard(request: Request):
     store = request.app.state.store
     loader = request.app.state.loader
     records = store.list_scans()
-    recent = [_scan_view(record, loader.load_summary(record)) for record in records[:5]]
+    recent = [_scan_view(record, loader.load_summary(record), store) for record in records[:5]]
     stats = {
         "total": len(records),
-        "pending": sum(1 for record in records if record.status == "pending"),
+        "queued": sum(1 for record in records if record.status == "queued"),
         "running": sum(1 for record in records if record.status == "running"),
-        "completed": sum(1 for record in records if record.status == "completed"),
+        "finished": sum(1 for record in records if record.status in {"finished", "completed"}),
         "failed": sum(1 for record in records if record.status == "failed"),
     }
+    agent_health = _agent_health_view(request)
     return request.app.state.templates.TemplateResponse(
         request,
         "index.html",
@@ -33,6 +35,7 @@ async def dashboard(request: Request):
             "page_title": "CMS Security Scanner",
             "stats": stats,
             "recent_scans": recent,
+            "agent_health": agent_health,
         },
     )
 
@@ -41,7 +44,7 @@ async def dashboard(request: Request):
 async def scan_list(request: Request):
     store = request.app.state.store
     loader = request.app.state.loader
-    scans = [_scan_view(record, loader.load_summary(record)) for record in store.list_scans()]
+    scans = [_scan_view(record, loader.load_summary(record), store) for record in store.list_scans()]
     return request.app.state.templates.TemplateResponse(
         request,
         "scan_list.html",
@@ -61,12 +64,14 @@ async def scan_launch_form(request: Request):
         {
             "page_title": "Launch scan",
             "defaults": {
+                "container": "moodle",
                 "host": "",
-                "root": "",
+                "root": "/bitnami/moodle",
                 "label": "",
                 "config_path": default_config,
             },
             "error": None,
+            "agent_health": _agent_health_view(request),
         },
     )
 
@@ -74,6 +79,7 @@ async def scan_launch_form(request: Request):
 @router.post("/scans")
 async def create_scan(request: Request):
     form = await _parse_form(request)
+    container = form.get("container", "").strip()
     host = form.get("host", "").strip()
     root = form.get("root", "").strip()
     label = form.get("label", "").strip()
@@ -81,24 +87,48 @@ async def create_scan(request: Request):
         (request.app.state.project_root / "config" / "scanner.yml").resolve()
     )
 
-    if not host or not root:
+    if not container or not root:
         return request.app.state.templates.TemplateResponse(
             request,
             "scan_launch.html",
             {
                 "page_title": "Launch scan",
                 "defaults": {
+                    "container": container,
                     "host": host,
                     "root": root,
                     "label": label,
                     "config_path": config_path,
                 },
-                "error": "Host and root are required to start a scan.",
+                "error": "Container and root are required to start a scan.",
+                "agent_health": _agent_health_view(request),
             },
             status_code=400,
         )
 
+    try:
+        request.app.state.agent_client.health()
+    except ScannerAgentClientError as exc:
+        return request.app.state.templates.TemplateResponse(
+            request,
+            "scan_launch.html",
+            {
+                "page_title": "Launch scan",
+                "defaults": {
+                    "container": container,
+                    "host": host,
+                    "root": root,
+                    "label": label,
+                    "config_path": config_path,
+                },
+                "error": f"Scanner-agent is unavailable: {exc}",
+                "agent_health": _agent_health_view(request),
+            },
+            status_code=502,
+        )
+
     record = request.app.state.store.create_scan(
+        container=container,
         host=host,
         root=root,
         config_path=config_path,
@@ -137,11 +167,12 @@ async def scan_detail(request: Request, scan_id: str):
         "scan_detail.html",
         {
             "page_title": f"Scan {scan_id}",
-            "scan": _scan_view(record, summary),
+            "scan": _scan_view(record, summary, store),
             "summary": summary,
             "stderr_excerpt": loader.log_excerpt(record, stream="stderr"),
             "stdout_excerpt": loader.log_excerpt(record, stream="stdout"),
             "not_found": False,
+            "refresh_interval_ms": 3000,
         },
     )
 
@@ -152,12 +183,14 @@ async def _parse_form(request: Request) -> dict[str, str]:
     return {key: values[-1] if values else "" for key, values in parsed.items()}
 
 
-def _scan_view(record: ScanRecord, summary: ResultSummary) -> dict[str, Any]:
-    html_available = _path_exists(record.html_report_path)
+def _scan_view(record: ScanRecord, summary: ResultSummary, store) -> dict[str, Any]:
+    html_available = store.resolve_html_report_path(record) is not None
     json_available = _path_exists(record.json_report_path)
     return {
         "scan_id": record.scan_id,
+        "agent_job_id": record.agent_job_id,
         "label": record.label,
+        "container": record.container,
         "host": record.host,
         "root": record.root,
         "config_path": record.config_path,
@@ -166,13 +199,17 @@ def _scan_view(record: ScanRecord, summary: ResultSummary) -> dict[str, Any]:
         "finished_at": record.finished_at,
         "duration": _duration_text(record.started_at, record.finished_at),
         "status": record.status,
-        "status_label": record.status.title(),
+        "status_label": _status_label(record.status),
         "status_class": _status_class(record.status),
         "exit_code": record.exit_code,
         "error_message": record.error_message,
         "html_available": html_available,
         "json_available": json_available,
         "summary_available": summary.available,
+        "result_status": summary.result_status if summary.available else None,
+        "target_mode": summary.target_mode if summary.available else None,
+        "result_host": summary.result_host if summary.available else None,
+        "result_root": summary.result_root if summary.available else None,
         "findings_total": summary.findings_total if summary.available else None,
         "all_findings_total": summary.all_findings_total if summary.available else None,
         "summary_findings_count": summary.summary_findings_count if summary.available else None,
@@ -180,18 +217,28 @@ def _scan_view(record: ScanRecord, summary: ResultSummary) -> dict[str, Any]:
         "severity_counts": summary.severity_counts if summary.available else {},
         "kind_counts": summary.kind_counts if summary.available else {},
         "summary_error": summary.error,
+        "should_poll": record.status in {"queued", "running"},
     }
 
 
 def _status_class(status: str) -> str:
     normalized = status.strip().lower()
-    if normalized == "completed":
+    if normalized in {"finished", "completed"}:
         return "status-completed"
     if normalized == "running":
         return "status-running"
     if normalized == "failed":
         return "status-failed"
+    if normalized == "queued":
+        return "status-pending"
     return "status-pending"
+
+
+def _status_label(status: str) -> str:
+    normalized = status.strip().lower()
+    if normalized == "completed":
+        return "Finished"
+    return normalized.title() if normalized else "Unknown"
 
 
 def _duration_text(started_at: str | None, finished_at: str | None) -> str | None:
@@ -217,6 +264,31 @@ def _path_exists(raw_path: str | None) -> bool:
     if not raw_path:
         return False
     return Path(raw_path).exists()
+
+
+def _agent_health_view(request: Request) -> dict[str, Any]:
+    client = request.app.state.agent_client
+    base_url = str(request.app.state.agent_base_url)
+    try:
+        payload = client.health()
+        status = str(payload.get("status") or "unknown")
+        return {
+            "available": status == "ok",
+            "status": status,
+            "status_label": "Connected" if status == "ok" else status.title(),
+            "status_class": "status-completed" if status == "ok" else "status-failed",
+            "base_url": base_url,
+            "error": None,
+        }
+    except ScannerAgentClientError as exc:
+        return {
+            "available": False,
+            "status": "unavailable",
+            "status_label": "Unavailable",
+            "status_class": "status-failed",
+            "base_url": base_url,
+            "error": str(exc),
+        }
 
 
 __all__ = ["router"]

@@ -175,7 +175,8 @@ h3 {
 .overview-actions,
 .artifact-links,
 .badge-row,
-.form-actions {
+.form-actions,
+.inline-meta {
   display: flex;
   align-items: center;
   gap: 10px;
@@ -435,6 +436,10 @@ h3 {
   color: var(--muted);
 }
 
+.inline-meta {
+  margin: 0 0 18px;
+}
+
 .scan-form {
   display: grid;
   gap: 16px;
@@ -528,6 +533,12 @@ h3 {
   overflow-x: auto;
   white-space: pre-wrap;
   word-break: break-word;
+}
+
+.details-block summary {
+  cursor: pointer;
+  font-weight: 700;
+  margin-bottom: 14px;
 }
 
 .narrow {

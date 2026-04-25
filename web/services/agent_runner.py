@@ -1,0 +1,198 @@
+from __future__ import annotations
+
+import json
+import logging
+import shutil
+import threading
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+from web.schemas import ScanRecord
+from web.services.result_store import FileScanResultStore
+from web.services.scanner_agent_client import ScannerAgentClient, ScannerAgentClientError
+
+logger = logging.getLogger("web.agent_runner")
+
+
+class ScannerAgentRunner:
+    def __init__(
+        self,
+        *,
+        store: FileScanResultStore,
+        agent_client: ScannerAgentClient,
+        async_mode: bool = True,
+        poll_interval_seconds: float = 3.0,
+    ) -> None:
+        self.store = store
+        self.agent_client = agent_client
+        self.async_mode = async_mode
+        self.poll_interval_seconds = poll_interval_seconds
+        self._threads: set[threading.Thread] = set()
+        self._lock = threading.Lock()
+
+    def start_scan(self, record: ScanRecord) -> ScanRecord:
+        if self.async_mode:
+            thread = threading.Thread(
+                target=self.run_scan,
+                args=(record.scan_id,),
+                daemon=True,
+                name=f"scan-{record.scan_id}",
+            )
+            with self._lock:
+                self._threads.add(thread)
+            thread.start()
+            return record
+
+        return self.run_scan(record.scan_id)
+
+    def run_scan(self, scan_id: str) -> ScanRecord:
+        record = self.store.get_scan(scan_id)
+        if record is None:
+            raise FileNotFoundError(f"Scan record not found: {scan_id}")
+
+        self.store.ensure_log_files(record)
+        self._append_log(record.stdout_log_path, f"Submitting scan {scan_id} to scanner-agent")
+
+        try:
+            created = self.agent_client.create_scan_job(
+                container=record.container,
+                root=record.root,
+                host=record.host or None,
+                config_path=record.config_path or None,
+            )
+            agent_job_id = str(created.get("job_id") or "").strip()
+            if not agent_job_id:
+                raise ScannerAgentClientError("Scanner agent did not return job_id")
+
+            status = _normalize_status(created.get("status"))
+            record = self.store.update_scan(
+                scan_id,
+                status=status,
+                agent_job_id=agent_job_id,
+                started_at=None,
+                finished_at=None,
+                exit_code=None,
+                error_message=None,
+            )
+            self._append_log(record.stdout_log_path, f"Created agent job {agent_job_id} with status {status}")
+
+            while True:
+                status_payload = self.agent_client.get_job_status(agent_job_id)
+                status = _normalize_status(status_payload.get("status"))
+                error_message = _optional_text(status_payload.get("error"))
+                started_at = _optional_text(status_payload.get("started_at"))
+                finished_at = _optional_text(status_payload.get("finished_at"))
+
+                if status in {"queued", "running"}:
+                    record = self.store.update_scan(
+                        scan_id,
+                        status=status,
+                        started_at=started_at,
+                        finished_at=None,
+                        error_message=None,
+                    )
+                    self._append_log(record.stdout_log_path, f"Agent job {agent_job_id} status -> {status}")
+                    time.sleep(self.poll_interval_seconds)
+                    continue
+
+                if status == "finished":
+                    record = self.store.update_scan(
+                        scan_id,
+                        status="running",
+                        started_at=started_at,
+                        finished_at=None,
+                        error_message=None,
+                    )
+                    self._append_log(record.stdout_log_path, f"Agent job {agent_job_id} status -> finished, fetching result")
+                    result_payload = self.agent_client.get_job_result(agent_job_id)
+                    result = result_payload.get("result")
+                    if not isinstance(result, dict):
+                        raise ScannerAgentClientError("Scanner agent result has an unexpected structure")
+                    self._write_result_artifacts(record, result)
+                    self._write_html_artifact(record, agent_job_id)
+                    updated = self.store.update_scan(
+                        scan_id,
+                        status="finished",
+                        started_at=started_at,
+                        finished_at=finished_at or _utc_now(),
+                        error_message=None,
+                    )
+                    self._append_log(updated.stdout_log_path, f"Agent job {agent_job_id} finished successfully")
+                    return updated
+
+                if status == "failed":
+                    updated = self.store.update_scan(
+                        scan_id,
+                        status="failed",
+                        started_at=started_at,
+                        finished_at=finished_at or _utc_now(),
+                        error_message=error_message or "Scanner agent job failed.",
+                    )
+                    self._append_log(updated.stderr_log_path, updated.error_message or "Scanner agent job failed")
+                    return updated
+
+        except Exception as exc:
+            message = f"{type(exc).__name__}: {exc}"
+            logger.warning("Agent-backed scan %s failed: %s", scan_id, message)
+            self._append_log(record.stderr_log_path, message)
+            return self.store.update_scan(
+                scan_id,
+                status="failed",
+                finished_at=_utc_now(),
+                error_message=message,
+            )
+        finally:
+            with self._lock:
+                current_thread = threading.current_thread()
+                self._threads.discard(current_thread)
+                self._threads = {thread for thread in self._threads if thread.is_alive()}
+
+    def _write_result_artifacts(self, record: ScanRecord, result: dict[str, Any]) -> None:
+        json_path = Path(record.json_report_path or self.store.scan_dir(record.scan_id) / "result.json")
+        json_path.parent.mkdir(parents=True, exist_ok=True)
+        json_path.write_text(json.dumps(result, indent=2, ensure_ascii=False), encoding="utf-8")
+
+    def _write_html_artifact(self, record: ScanRecord, agent_job_id: str) -> None:
+        source = self.store.agent_job_html_path(agent_job_id)
+        if not source.exists():
+            self._append_log(record.stdout_log_path, f"Agent HTML report is not available yet: {source}")
+            return
+
+        target = Path(record.html_report_path or self.store.scan_dir(record.scan_id) / "result.html")
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(source, target)
+        self._append_log(record.stdout_log_path, f"Copied HTML report to {target}")
+
+    @staticmethod
+    def _append_log(raw_path: str | None, message: str) -> None:
+        if not raw_path:
+            return
+        path = Path(raw_path)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("a", encoding="utf-8") as fh:
+            fh.write(f"[{_utc_now()}] {message}\n")
+
+
+def _normalize_status(value: Any) -> str:
+    status = str(value or "queued").strip().lower()
+    if status in {"queued", "running", "finished", "failed"}:
+        return status
+    if status == "completed":
+        return "finished"
+    return "failed"
+
+
+def _optional_text(value: Any) -> str | None:
+    if value is None:
+        return None
+    text = str(value).strip()
+    return text or None
+
+
+def _utc_now() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+__all__ = ["ScannerAgentRunner"]

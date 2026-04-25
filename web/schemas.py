@@ -3,18 +3,20 @@ from __future__ import annotations
 from dataclasses import asdict, dataclass, field, replace
 from typing import Any
 
-SCAN_STATUSES: tuple[str, ...] = ("pending", "running", "completed", "failed")
+SCAN_STATUSES: tuple[str, ...] = ("queued", "running", "finished", "failed", "completed", "pending")
 
 
 @dataclass(frozen=True)
 class ScanRecord:
     scan_id: str
+    container: str
     host: str
     root: str
     config_path: str
     created_at: str
     status: str
     label: str | None = None
+    agent_job_id: str | None = None
     started_at: str | None = None
     finished_at: str | None = None
     exit_code: int | None = None
@@ -34,12 +36,14 @@ class ScanRecord:
     def from_json(cls, payload: dict[str, Any]) -> "ScanRecord":
         return cls(
             scan_id=str(payload.get("scan_id", "")),
+            container=str(payload.get("container", "")),
             host=str(payload.get("host", "")),
             root=str(payload.get("root", "")),
             config_path=str(payload.get("config_path", "")),
             created_at=str(payload.get("created_at", "")),
-            status=str(payload.get("status", "pending") or "pending"),
+            status=str(payload.get("status", "queued") or "queued"),
             label=_optional_str(payload.get("label")),
+            agent_job_id=_optional_str(payload.get("agent_job_id")),
             started_at=_optional_str(payload.get("started_at")),
             finished_at=_optional_str(payload.get("finished_at")),
             exit_code=_optional_int(payload.get("exit_code")),
@@ -55,6 +59,10 @@ class ScanRecord:
 class ResultSummary:
     available: bool
     error: str | None = None
+    result_status: str | None = None
+    target_mode: str | None = None
+    result_host: str | None = None
+    result_root: str | None = None
     findings_total: int = 0
     all_findings_total: int = 0
     summary_findings_count: int = 0
@@ -65,6 +73,7 @@ class ResultSummary:
     instances: list[dict[str, Any]] = field(default_factory=list)
     recent_findings: list[dict[str, Any]] = field(default_factory=list)
     summary_findings: list[dict[str, Any]] = field(default_factory=list)
+    raw_json: str | None = None
 
 
 def _optional_str(value: Any) -> str | None:

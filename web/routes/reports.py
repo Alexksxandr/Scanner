@@ -11,7 +11,7 @@ router = APIRouter()
 @router.get("/scans/{scan_id}/report")
 async def scan_report(request: Request, scan_id: str):
     record = request.app.state.store.get_scan(scan_id)
-    report_path = _existing_path(record.html_report_path if record else None)
+    report_path = request.app.state.store.resolve_html_report_path(record)
     if record is None or report_path is None:
         raise HTTPException(status_code=404, detail="HTML report is not available for this scan.")
     return FileResponse(report_path, media_type="text/html; charset=utf-8")

@@ -3,7 +3,7 @@
     <div>
       <p class="eyebrow">Scan job</p>
       <h1>{{ scan.label or scan.scan_id }}</h1>
-      <p class="muted">{{ scan.host }} · <code>{{ scan.root }}</code></p>
+      <p class="muted"><code>{{ scan.container }}</code> · <code>{{ scan.root }}</code></p>
     </div>
     <div class="overview-actions">
       <span class="status-badge {{ scan.status_class }}">{{ scan.status_label }}</span>
@@ -18,13 +18,15 @@
 
   <dl class="meta-list">
     <div><dt>Scan ID</dt><dd><code>{{ scan.scan_id }}</code></dd></div>
-    <div><dt>Host</dt><dd>{{ scan.host }}</dd></div>
+    <div><dt>Agent job</dt><dd><code>{{ scan.agent_job_id or "pending" }}</code></dd></div>
+    <div><dt>Container</dt><dd><code>{{ scan.container }}</code></dd></div>
     <div><dt>Root</dt><dd><code>{{ scan.root }}</code></dd></div>
+    <div><dt>Web host</dt><dd>{{ scan.host or "n/a" }}</dd></div>
     <div><dt>Config path</dt><dd><code>{{ scan.config_path }}</code></dd></div>
     <div><dt>Created</dt><dd>{{ scan.created_at }}</dd></div>
     <div><dt>Started</dt><dd>{{ scan.started_at or "n/a" }}</dd></div>
     <div><dt>Finished</dt><dd>{{ scan.finished_at or "n/a" }}</dd></div>
     <div><dt>Duration</dt><dd>{{ scan.duration or "n/a" }}</dd></div>
-    <div><dt>Exit code</dt><dd>{{ scan.exit_code if scan.exit_code is not none else "n/a" }}</dd></div>
+    <div><dt>Result JSON</dt><dd>{{ "ready" if scan.json_available else "pending" }}</dd></div>
   </dl>
 </article>

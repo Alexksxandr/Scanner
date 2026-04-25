@@ -26,13 +26,13 @@ class MainHtmlReportTests(TestCase):
                 findings=[],
             )
 
-            with patch("main.create_scanner", return_value=scanner), patch(
-                "main.load_config_yaml",
+            with patch("core.scan_service.create_scanner", return_value=scanner), patch(
+                "core.scan_service.load_config_yaml",
                 return_value={},
             ), patch(
-                "main.build_html_report",
+                "core.scan_service.build_html_report",
                 side_effect=RuntimeError("template exploded"),
-            ), patch("main.logger") as logger:
+            ), patch("core.scan_service.logger") as logger:
                 exit_code = main.main(
                     ["--host", "127.0.0.1", "--root", str(root), "--output", str(output)]
                 )
@@ -59,11 +59,11 @@ class MainHtmlReportTests(TestCase):
                 findings=[],
             )
 
-            with patch("main.create_scanner", return_value=scanner), patch(
-                "main.load_config_yaml",
+            with patch("core.scan_service.create_scanner", return_value=scanner), patch(
+                "core.scan_service.load_config_yaml",
                 return_value={},
             ) as load_config_yaml, patch(
-                "main.build_html_report",
+                "core.scan_service.build_html_report",
                 return_value=Path(tmp_dir) / "scan_result.html",
             ):
                 exit_code = main.main(

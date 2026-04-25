@@ -4,15 +4,22 @@
   <section class="section narrow">
     <div class="section-heading">
       <div>
-        <p class="eyebrow">New job</p>
-        <h1>Launch a scan</h1>
+        <p class="eyebrow">Agent-backed scan</p>
+        <h1>Launch a container scan</h1>
       </div>
     </div>
 
     <article class="form-card">
-      <p class="form-intro">
-        This form starts the existing CLI scanner through the web layer and stores the run under <code>runtime/scans/&lt;scan_id&gt;</code>.
-      </p>
+      <div class="inline-meta">
+        <span class="status-badge {{ agent_health.status_class }}">{{ agent_health.status_label }}</span>
+        <code>{{ agent_health.base_url }}</code>
+      </div>
+
+      {% if agent_health.error %}
+        <div class="alert alert-error">
+          <strong>Agent connection:</strong> {{ agent_health.error }}
+        </div>
+      {% endif %}
 
       {% if error %}
         <div class="alert alert-error">{{ error }}</div>
@@ -20,13 +27,18 @@
 
       <form method="post" action="{{ request.url_for('create_scan') }}" class="scan-form">
         <label>
-          <span>Host</span>
-          <input type="text" name="host" value="{{ defaults.host }}" placeholder="example.test or 127.0.0.1:8080" required>
+          <span>Container</span>
+          <input type="text" name="container" value="{{ defaults.container }}" placeholder="moodle" required>
         </label>
 
         <label>
           <span>Root</span>
-          <input type="text" name="root" value="{{ defaults.root }}" placeholder="/srv/moodle" required>
+          <input type="text" name="root" value="{{ defaults.root }}" placeholder="/bitnami/moodle" required>
+        </label>
+
+        <label>
+          <span>Web host</span>
+          <input type="text" name="host" value="{{ defaults.host }}" placeholder="http://host.docker.internal:8080">
         </label>
 
         <label>

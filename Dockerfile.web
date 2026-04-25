@@ -1,0 +1,25 @@
+FROM python:3.12-slim
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    PIP_NO_CACHE_DIR=1
+
+WORKDIR /app
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends \
+        ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY requirements-web.txt /app/requirements-web.txt
+RUN python -m pip install --upgrade pip \
+    && python -m pip install -r /app/requirements-web.txt
+
+COPY . /app
+
+RUN mkdir -p /app/runtime/scans
+
+EXPOSE 8000
+
+ENTRYPOINT ["python", "-m", "uvicorn"]
+CMD ["web.app:app", "--host", "0.0.0.0", "--port", "8000"]

@@ -36,6 +36,10 @@ class ResultLoader:
 
         return ResultSummary(
             available=True,
+            result_status=str(payload.get("status") or "unknown"),
+            target_mode=str(payload.get("target_mode") or "unknown"),
+            result_host=str(payload.get("host") or ""),
+            result_root=str(payload.get("root") or ""),
             findings_total=int(summary_block.get("count_total", len(regular_findings)) or 0),
             all_findings_total=len(findings),
             summary_findings_count=len(summary_findings),
@@ -46,6 +50,7 @@ class ResultLoader:
             instances=_flatten_instances(payload.get("cms_data")),
             recent_findings=_preview_findings(regular_findings),
             summary_findings=_preview_findings(summary_findings),
+            raw_json=json.dumps(payload, indent=2, ensure_ascii=False),
         )
 
     def log_excerpt(self, record: ScanRecord, *, stream: str, max_chars: int = 4000) -> str | None:

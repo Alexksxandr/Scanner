@@ -4,9 +4,9 @@
   <section class="hero-panel">
     <div>
       <p class="eyebrow">Web Interface MVP</p>
-      <h1>Run scans, keep history, open reports without touching raw JSON.</h1>
+      <h1>Launch container scans through scanner-agent and review results from one place.</h1>
       <p class="hero-copy">
-        The dashboard wraps the existing CLI pipeline, stores each run on disk, and gives fast access to HTML and JSON artifacts.
+        The UI submits jobs to scanner-agent, tracks their status, stores result snapshots on disk, and keeps scan history easy to browse.
       </p>
       <div class="hero-actions">
         <a class="button button-primary" href="{{ request.url_for('scan_launch_form') }}">Launch new scan</a>
@@ -19,16 +19,24 @@
         <strong>{{ stats.total }}</strong>
       </article>
       <article class="metric-card">
-        <span>Completed</span>
-        <strong>{{ stats.completed }}</strong>
+        <span>Finished</span>
+        <strong>{{ stats.finished }}</strong>
       </article>
       <article class="metric-card">
         <span>Running</span>
         <strong>{{ stats.running }}</strong>
       </article>
       <article class="metric-card">
+        <span>Queued</span>
+        <strong>{{ stats.queued }}</strong>
+      </article>
+      <article class="metric-card">
         <span>Failed</span>
         <strong>{{ stats.failed }}</strong>
+      </article>
+      <article class="metric-card">
+        <span>Agent</span>
+        <strong>{{ agent_health.status_label }}</strong>
       </article>
     </div>
   </section>
@@ -46,10 +54,11 @@
               <span class="status-badge {{ scan.status_class }}">{{ scan.status_label }}</span>
               <code>{{ scan.scan_id }}</code>
             </div>
-            <h3>{{ scan.label or scan.host }}</h3>
-            <p class="muted">{{ scan.root }}</p>
+            <h3>{{ scan.label or scan.container }}</h3>
+            <p class="muted"><code>{{ scan.container }}</code> · {{ scan.host or "no web host" }}</p>
             <dl class="meta-list compact">
               <div><dt>Created</dt><dd>{{ scan.created_at }}</dd></div>
+              <div><dt>Root</dt><dd><code>{{ scan.root }}</code></dd></div>
               <div><dt>Findings</dt><dd>{{ scan.findings_total if scan.findings_total is not none else "n/a" }}</dd></div>
               <div><dt>Instances</dt><dd>{{ scan.instances_count if scan.instances_count is not none else "n/a" }}</dd></div>
             </dl>

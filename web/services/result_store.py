@@ -19,6 +19,7 @@ class FileScanResultStore:
     def create_scan(
         self,
         *,
+        container: str,
         host: str,
         root: str,
         config_path: str,
@@ -30,12 +31,13 @@ class FileScanResultStore:
 
         record = ScanRecord(
             scan_id=scan_id,
+            container=container.strip(),
             host=host.strip(),
             root=root.strip(),
             config_path=config_path.strip(),
             label=_optional_text(label),
             created_at=_utc_now(),
-            status="pending",
+            status="queued",
             json_report_path=str(scan_dir / "result.json"),
             html_report_path=str(scan_dir / "result.html"),
             stdout_log_path=str(scan_dir / "stdout.log"),
@@ -94,6 +96,30 @@ class FileScanResultStore:
 
     def meta_path(self, scan_id: str) -> Path:
         return self.scan_dir(scan_id) / "meta.json"
+
+    def jobs_dir(self) -> Path:
+        return self.base_dir.parent / "jobs"
+
+    def agent_job_dir(self, job_id: str) -> Path:
+        return self.jobs_dir() / job_id
+
+    def agent_job_html_path(self, job_id: str) -> Path:
+        return self.agent_job_dir(job_id) / "report.html"
+
+    def resolve_html_report_path(self, record: ScanRecord | None) -> Path | None:
+        if record is None:
+            return None
+
+        candidates: list[Path] = []
+        if record.html_report_path:
+            candidates.append(Path(record.html_report_path))
+        if record.agent_job_id:
+            candidates.append(self.agent_job_html_path(record.agent_job_id))
+
+        for path in candidates:
+            if path.exists():
+                return path
+        return None
 
     def ensure_log_files(self, record: ScanRecord) -> None:
         for attr_name in ("stdout_log_path", "stderr_log_path"):

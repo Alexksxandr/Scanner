@@ -10,6 +10,17 @@ from fastapi.testclient import TestClient
 from web.app import create_app
 from web.services.result_loader import ResultLoader
 from web.services.result_store import FileScanResultStore
+from web.services.scanner_agent_client import ScannerAgentClientError
+
+
+class _FakeAgentClient:
+    def health(self):
+        return {"status": "ok"}
+
+
+class _FailingAgentClient:
+    def health(self):
+        raise ScannerAgentClientError("connection refused")
 
 
 class _FakeRunner:
@@ -27,14 +38,21 @@ class WebAppRoutesTests(TestCase):
             base_dir = Path(tmp_dir)
             store = FileScanResultStore(base_dir / "scans")
             runner = _FakeRunner()
-            app = create_app(store=store, loader=ResultLoader(), runner=runner)
+            app = create_app(store=store, loader=ResultLoader(), runner=runner, agent_client=_FakeAgentClient())
 
             record = store.create_scan(
-                host="localhost:8080",
+                container="moodle",
+                host="http://localhost:8080",
                 root="/srv/moodle",
                 config_path=str(base_dir / "scanner.yml"),
                 label="Demo target",
             )
+            record = store.update_scan(
+                record.scan_id,
+                agent_job_id="agent-job-1",
+            )
+            agent_html_path = store.agent_job_html_path("agent-job-1")
+            agent_html_path.parent.mkdir(parents=True, exist_ok=True)
             Path(record.json_report_path or "").write_text(
                 json.dumps(
                     {
@@ -69,10 +87,10 @@ class WebAppRoutesTests(TestCase):
                 ),
                 encoding="utf-8",
             )
-            Path(record.html_report_path or "").write_text("<html><body>Full report</body></html>", encoding="utf-8")
+            agent_html_path.write_text("<html><body>Full report</body></html>", encoding="utf-8")
             store.update_scan(
                 record.scan_id,
-                status="completed",
+                status="finished",
                 started_at="2026-04-09T18:00:00+00:00",
                 finished_at="2026-04-09T18:00:03+00:00",
             )
@@ -100,14 +118,15 @@ class WebAppRoutesTests(TestCase):
         with TemporaryDirectory() as tmp_dir:
             store = FileScanResultStore(Path(tmp_dir) / "scans")
             runner = _FakeRunner()
-            app = create_app(store=store, loader=ResultLoader(), runner=runner)
+            app = create_app(store=store, loader=ResultLoader(), runner=runner, agent_client=_FakeAgentClient())
             client = TestClient(app)
 
             create_response = client.post(
                 "/scans",
                 data={
-                    "host": "127.0.0.1:8080",
-                    "root": "/srv/moodle",
+                    "container": "moodle",
+                    "host": "http://127.0.0.1:8080",
+                    "root": "/bitnami/moodle",
                     "config_path": "/etc/scanner.yml",
                     "label": "New job",
                 },
@@ -117,10 +136,33 @@ class WebAppRoutesTests(TestCase):
             self.assertEqual(create_response.status_code, 303)
             self.assertEqual(len(runner.started), 1)
             created = store.list_scans()[0]
+            self.assertEqual(created.container, "moodle")
             self.assertIn(created.scan_id, create_response.headers["location"])
 
             self.assertEqual(client.get("/scans/does-not-exist").status_code, 404)
             self.assertEqual(client.get("/scans/does-not-exist/report").status_code, 404)
+
+    def test_post_scans_returns_clear_error_when_agent_is_unavailable(self) -> None:
+        with TemporaryDirectory() as tmp_dir:
+            store = FileScanResultStore(Path(tmp_dir) / "scans")
+            runner = _FakeRunner()
+            app = create_app(store=store, loader=ResultLoader(), runner=runner, agent_client=_FailingAgentClient())
+            client = TestClient(app)
+
+            response = client.post(
+                "/scans",
+                data={
+                    "container": "moodle",
+                    "root": "/bitnami/moodle",
+                    "host": "",
+                    "config_path": "/etc/scanner.yml",
+                    "label": "Broken agent",
+                },
+            )
+
+            self.assertEqual(response.status_code, 502)
+            self.assertIn("Scanner-agent is unavailable", response.text)
+            self.assertEqual(runner.started, [])
 
 
 if __name__ == "__main__":

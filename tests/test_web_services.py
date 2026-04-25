@@ -3,13 +3,36 @@ from __future__ import annotations
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from types import SimpleNamespace
 from unittest import TestCase
-from unittest.mock import patch
 
 from web.services.result_loader import ResultLoader
 from web.services.result_store import FileScanResultStore
-from web.services.scan_runner import SubprocessScanRunner
+from web.services.agent_runner import ScannerAgentRunner
+
+
+class _FakeAgentClient:
+    def __init__(
+        self,
+        *,
+        create_response: dict | None = None,
+        status_sequence: list[dict] | None = None,
+        result_payload: dict | None = None,
+    ) -> None:
+        self.create_response = create_response or {"job_id": "job-1", "status": "queued"}
+        self.status_sequence = status_sequence or []
+        self.result_payload = result_payload or {"job_id": "job-1", "status": "finished", "result": {}}
+        self.status_calls = 0
+
+    def create_scan_job(self, **_kwargs):
+        return dict(self.create_response)
+
+    def get_job_status(self, _job_id: str):
+        index = min(self.status_calls, len(self.status_sequence) - 1)
+        self.status_calls += 1
+        return dict(self.status_sequence[index])
+
+    def get_job_result(self, _job_id: str):
+        return dict(self.result_payload)
 
 
 class WebServicesTests(TestCase):
@@ -17,14 +40,17 @@ class WebServicesTests(TestCase):
         with TemporaryDirectory() as tmp_dir:
             store = FileScanResultStore(Path(tmp_dir) / "scans")
             record = store.create_scan(
-                host="127.0.0.1:8080",
+                container="moodle",
+                host="http://127.0.0.1:8080",
                 root="/srv/moodle",
                 config_path="/etc/scanner.yml",
                 label="Primary",
             )
 
-            self.assertEqual(record.status, "pending")
+            self.assertEqual(record.status, "queued")
+            self.assertEqual(record.container, "moodle")
             self.assertTrue(store.meta_path(record.scan_id).exists())
+            self.assertTrue(str(record.html_report_path or "").endswith("result.html"))
             self.assertTrue(Path(record.stdout_log_path or "").exists())
             self.assertTrue(Path(record.stderr_log_path or "").exists())
 
@@ -37,7 +63,8 @@ class WebServicesTests(TestCase):
         with TemporaryDirectory() as tmp_dir:
             store = FileScanResultStore(Path(tmp_dir) / "scans")
             record = store.create_scan(
-                host="localhost:8080",
+                container="moodle",
+                host="http://localhost:8080",
                 root="/srv/moodle",
                 config_path="/etc/scanner.yml",
             )
@@ -99,12 +126,16 @@ class WebServicesTests(TestCase):
             self.assertEqual(summary.kind_counts["suspicious"], 1)
             self.assertEqual(summary.instances[0]["component_count"], 12)
             self.assertEqual(summary.top_rules[0], {"key": "env", "count": 1})
+            self.assertEqual(summary.result_status, "ok")
+            self.assertEqual(summary.target_mode, "unknown")
+            self.assertIn('"status": "ok"', summary.raw_json or "")
 
     def test_result_loader_handles_broken_json_and_missing_report(self) -> None:
         with TemporaryDirectory() as tmp_dir:
             store = FileScanResultStore(Path(tmp_dir) / "scans")
             record = store.create_scan(
-                host="localhost",
+                container="moodle",
+                host="http://localhost",
                 root="/srv/moodle",
                 config_path="/etc/scanner.yml",
             )
@@ -117,58 +148,64 @@ class WebServicesTests(TestCase):
             self.assertFalse(broken_summary.available)
             self.assertIn("corrupted", broken_summary.error or "")
 
-    def test_subprocess_scan_runner_marks_successful_run_completed(self) -> None:
+    def test_agent_scan_runner_marks_successful_run_finished(self) -> None:
         with TemporaryDirectory() as tmp_dir:
             base_dir = Path(tmp_dir)
             store = FileScanResultStore(base_dir / "scans")
             record = store.create_scan(
-                host="localhost:8080",
-                root="/srv/moodle",
+                container="moodle",
+                host="http://localhost:8080",
+                root="/bitnami/moodle",
                 config_path=str(base_dir / "scanner.yml"),
             )
-            runner = SubprocessScanRunner(store=store, project_root="e:/scanner", async_mode=False)
+            agent_html = store.agent_job_html_path("job-1")
+            agent_html.parent.mkdir(parents=True, exist_ok=True)
+            agent_html.write_text("<html><body>agent report</body></html>", encoding="utf-8")
+            client = _FakeAgentClient(
+                status_sequence=[
+                    {"job_id": "job-1", "status": "running", "started_at": "2026-04-25T10:00:00+00:00", "finished_at": None, "error": None},
+                    {"job_id": "job-1", "status": "finished", "started_at": "2026-04-25T10:00:00+00:00", "finished_at": "2026-04-25T10:00:03+00:00", "error": None},
+                ],
+                result_payload={
+                    "job_id": "job-1",
+                    "status": "finished",
+                    "result": {"status": "ok", "target_mode": "container", "cms_data": {}, "findings": [], "findings_summary": {"count_total": 0}},
+                },
+            )
+            runner = ScannerAgentRunner(store=store, agent_client=client, async_mode=False, poll_interval_seconds=0)
 
-            def fake_run(command, cwd, stdout, stderr, text, encoding):
-                self.assertIn("--config", command)
-                output_path = Path(command[command.index("--output") + 1])
-                output_path.write_text(
-                    json.dumps({"status": "ok", "cms_data": {}, "findings": [], "findings_summary": {"count_total": 0}}),
-                    encoding="utf-8",
-                )
-                output_path.with_suffix(".html").write_text("<html><body>report</body></html>", encoding="utf-8")
-                stdout.write("scan completed")
-                return SimpleNamespace(returncode=0)
+            updated = runner.start_scan(record)
 
-            with patch("web.services.scan_runner.subprocess.run", side_effect=fake_run):
-                updated = runner.start_scan(record)
-
-            self.assertEqual(updated.status, "completed")
+            self.assertEqual(updated.status, "finished")
             persisted = store.get_scan(record.scan_id)
-            self.assertEqual(persisted.status, "completed")
-            self.assertEqual(persisted.exit_code, 0)
+            self.assertEqual(persisted.status, "finished")
+            self.assertEqual(persisted.agent_job_id, "job-1")
             self.assertTrue(Path(record.json_report_path or "").exists())
-            self.assertIn("scan completed", Path(record.stdout_log_path or "").read_text(encoding="utf-8"))
+            self.assertTrue(Path(record.html_report_path or "").exists())
+            self.assertIn("agent report", Path(record.html_report_path or "").read_text(encoding="utf-8"))
+            self.assertIn("finished successfully", Path(record.stdout_log_path or "").read_text(encoding="utf-8"))
 
-    def test_subprocess_scan_runner_marks_failed_run_and_keeps_error_message(self) -> None:
+    def test_agent_scan_runner_marks_failed_run_and_keeps_error_message(self) -> None:
         with TemporaryDirectory() as tmp_dir:
             store = FileScanResultStore(Path(tmp_dir) / "scans")
             record = store.create_scan(
-                host="localhost:8080",
-                root="/srv/moodle",
+                container="moodle",
+                host="http://localhost:8080",
+                root="/bitnami/moodle",
                 config_path="/etc/scanner.yml",
             )
-            runner = SubprocessScanRunner(store=store, project_root="e:/scanner", async_mode=False)
+            client = _FakeAgentClient(
+                status_sequence=[
+                    {"job_id": "job-2", "status": "failed", "started_at": "2026-04-25T10:00:00+00:00", "finished_at": "2026-04-25T10:00:01+00:00", "error": "Container not found"},
+                ],
+            )
+            runner = ScannerAgentRunner(store=store, agent_client=client, async_mode=False, poll_interval_seconds=0)
 
-            def fake_run(command, cwd, stdout, stderr, text, encoding):
-                stderr.write("boom failure")
-                return SimpleNamespace(returncode=2)
-
-            with patch("web.services.scan_runner.subprocess.run", side_effect=fake_run):
-                updated = runner.start_scan(record)
+            updated = runner.start_scan(record)
 
             self.assertEqual(updated.status, "failed")
-            self.assertEqual(updated.exit_code, 2)
-            self.assertIn("boom failure", updated.error_message or "")
+            self.assertIn("Container not found", updated.error_message or "")
+            self.assertIn("Container not found", Path(record.stderr_log_path or "").read_text(encoding="utf-8"))
 
 
 if __name__ == "__main__":

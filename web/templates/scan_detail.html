@@ -8,6 +8,14 @@
       </div>
     </section>
   {% else %}
+    {% if scan.should_poll %}
+      <script>
+        window.setTimeout(function () {
+          window.location.reload();
+        }, {{ refresh_interval_ms }});
+      </script>
+    {% endif %}
+
     <section class="section">
       {% include "partials/scan_meta.html" %}
     </section>
@@ -25,6 +33,25 @@
         <h2>Result summary</h2>
       </div>
       {% if summary and summary.available %}
+        <div class="summary-grid">
+          <article class="summary-card">
+            <span>Scan status</span>
+            <strong>{{ summary.result_status }}</strong>
+          </article>
+          <article class="summary-card">
+            <span>Target mode</span>
+            <strong>{{ summary.target_mode }}</strong>
+          </article>
+          <article class="summary-card">
+            <span>Host</span>
+            <strong>{{ summary.result_host or "n/a" }}</strong>
+          </article>
+          <article class="summary-card">
+            <span>Root</span>
+            <strong>{{ summary.result_root or "n/a" }}</strong>
+          </article>
+        </div>
+
         {% include "partials/findings_summary.html" %}
       {% else %}
         <div class="empty-state">
@@ -129,6 +156,20 @@
             {% endif %}
           </article>
         </div>
+      </section>
+    {% endif %}
+
+    {% if summary and summary.raw_json %}
+      <section class="section">
+        <article class="surface-card">
+          <div class="section-heading compact-heading">
+            <h2>Raw JSON result</h2>
+          </div>
+          <details class="details-block">
+            <summary>Show JSON payload</summary>
+            <pre class="log-block">{{ summary.raw_json }}</pre>
+          </details>
+        </article>
       </section>
     {% endif %}
 

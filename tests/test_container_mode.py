@@ -76,14 +76,14 @@ class ContainerModeTests(TestCase):
 
             scanner.run.side_effect = run
 
-            with patch("main.DockerFilesystemAdapter", return_value=_FakeContainerFS()), patch(
-                "main.DockerCommandExecutor",
+            with patch("core.scan_service.DockerFilesystemAdapter", return_value=_FakeContainerFS()), patch(
+                "core.scan_service.DockerCommandExecutor",
                 return_value=Mock(),
-            ), patch("main.create_scanner", return_value=scanner), patch(
-                "main.load_config_yaml",
+            ), patch("core.scan_service.create_scanner", return_value=scanner), patch(
+                "core.scan_service.load_config_yaml",
                 return_value={},
             ), patch(
-                "main.build_html_report",
+                "core.scan_service.build_html_report",
                 return_value=output.with_suffix(".html"),
             ):
                 exit_code = main.main(
