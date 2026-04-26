@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
+from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 
@@ -42,7 +44,13 @@ class WebAppRoutesTests(TestCase):
             base_dir = Path(tmp_dir)
             store = FileScanResultStore(base_dir / "scans")
             runner = _FakeRunner()
-            app = create_app(store=store, loader=ResultLoader(), runner=runner, agent_client=_FakeAgentClient())
+            app = create_app(
+                store=store,
+                loader=ResultLoader(),
+                runner=runner,
+                agent_client=_FakeAgentClient(),
+                agents_config_path=base_dir / "missing-agents.yml",
+            )
 
             record = store.create_scan(
                 container="moodle",
@@ -119,7 +127,13 @@ class WebAppRoutesTests(TestCase):
         with TemporaryDirectory() as tmp_dir:
             store = FileScanResultStore(Path(tmp_dir) / "scans")
             runner = _FakeRunner()
-            app = create_app(store=store, loader=ResultLoader(), runner=runner, agent_client=_FakeAgentClient())
+            app = create_app(
+                store=store,
+                loader=ResultLoader(),
+                runner=runner,
+                agent_client=_FakeAgentClient(),
+                agents_config_path=Path(tmp_dir) / "missing-agents.yml",
+            )
             client = TestClient(app)
 
             create_response = client.post(
@@ -234,7 +248,13 @@ class WebAppRoutesTests(TestCase):
         with TemporaryDirectory() as tmp_dir:
             store = FileScanResultStore(Path(tmp_dir) / "scans")
             runner = _FakeRunner()
-            app = create_app(store=store, loader=ResultLoader(), runner=runner, agent_client=_FailingAgentClient())
+            app = create_app(
+                store=store,
+                loader=ResultLoader(),
+                runner=runner,
+                agent_client=_FailingAgentClient(),
+                agents_config_path=Path(tmp_dir) / "missing-agents.yml",
+            )
             client = TestClient(app)
 
             response = client.post(
@@ -250,6 +270,39 @@ class WebAppRoutesTests(TestCase):
 
             self.assertEqual(response.status_code, 502)
             self.assertIn("Scanner-agent is unavailable", response.text)
+            self.assertEqual(runner.started, [])
+
+    def test_post_scans_returns_clear_error_when_agent_token_is_misconfigured(self) -> None:
+        with TemporaryDirectory() as tmp_dir, patch.dict(os.environ, {}, clear=True):
+            store = FileScanResultStore(Path(tmp_dir) / "scans")
+            runner = _FakeRunner()
+            registry = AgentRegistry(
+                [
+                    AgentConfig(
+                        id="server-1",
+                        name="Server 1",
+                        base_url="http://agent-1:8001",
+                        token_env="SCANNER_AGENT_SERVER_1_TOKEN",
+                    )
+                ]
+            )
+            app = create_app(store=store, loader=ResultLoader(), runner=runner, agent_registry=registry)
+            client = TestClient(app)
+
+            response = client.post(
+                "/scans",
+                data={
+                    "agent_id": "server-1",
+                    "container": "moodle",
+                    "root": "/bitnami/moodle",
+                    "host": "",
+                    "config_path": "/etc/scanner.yml",
+                    "label": "Missing token",
+                },
+            )
+
+            self.assertEqual(response.status_code, 400)
+            self.assertIn("Token env variable SCANNER_AGENT_SERVER_1_TOKEN is not set for agent server-1", response.text)
             self.assertEqual(runner.started, [])
 
 

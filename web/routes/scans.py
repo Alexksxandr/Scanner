@@ -121,16 +121,21 @@ async def create_scan(request: Request):
 
     agent_health = request.app.state.agent_registry.health(agent.id)
     if not agent_health.available:
+        is_misconfigured = agent_health.status == "misconfigured"
         return request.app.state.templates.TemplateResponse(
             request,
             "scan_launch.html",
             _scan_form_context(
                 request,
                 defaults=defaults,
-                error=f"Scanner-agent is unavailable: Could not connect to agent {agent.name}: {agent_health.error or agent_health.status}",
+                error=(
+                    agent_health.error
+                    if is_misconfigured
+                    else f"Scanner-agent is unavailable: Could not connect to agent {agent.name}: {agent_health.error or agent_health.status}"
+                ),
                 selected_agent_health=agent_health,
             ),
-            status_code=502,
+            status_code=400 if is_misconfigured else 502,
         )
 
     record = request.app.state.store.create_scan(

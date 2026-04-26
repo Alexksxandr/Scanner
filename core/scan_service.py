@@ -19,6 +19,7 @@ from core.exceptions import (
 from core.filesystem import DockerFilesystemAdapter, LocalFilesystemAdapter, normalize_container_path
 from core.models import Result
 from core.scanner import create_scanner
+from inventory.cms.moodle.inventory import cleanup_saved_plugin_lists
 from reporting.html_report import build_html_report, html_report_path_for
 from reporting.json_report import build_json_report
 
@@ -197,11 +198,14 @@ def run_scan(
 ) -> Result:
     """Run the scanner core as Python code, without argparse or subprocess."""
 
-    ctx = build_scan_context(host=host, root=root, container=container, config_path=config_path)
-    result = execute_scan(ctx)
-    if output_path is not None:
-        write_scan_reports(result, output_path, write_html=write_html)
-    return result
+    try:
+        ctx = build_scan_context(host=host, root=root, container=container, config_path=config_path)
+        result = execute_scan(ctx)
+        if output_path is not None:
+            write_scan_reports(result, output_path, write_html=write_html)
+        return result
+    finally:
+        cleanup_saved_plugin_lists()
 
 
 def build_scan_report(result: Result) -> dict[str, Any]:

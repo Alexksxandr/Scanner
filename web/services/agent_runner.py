@@ -21,7 +21,8 @@ class ScannerAgentRunner:
         *,
         store: FileScanResultStore,
         agent_client: Any | None = None,
-        client_factory: Callable[[str], Any] | None = None,
+        client_factory: Callable[..., Any] | None = None,
+        agent_registry: Any | None = None,
         default_agent_base_url: str | None = None,
         async_mode: bool = True,
         poll_interval_seconds: float = 3.0,
@@ -30,6 +31,7 @@ class ScannerAgentRunner:
         self.agent_client = agent_client
         self._client_factory_provided = client_factory is not None
         self.client_factory = client_factory or ScannerAgentClient
+        self.agent_registry = agent_registry
         self.default_agent_base_url = _optional_text(default_agent_base_url)
         self.async_mode = async_mode
         self.poll_interval_seconds = poll_interval_seconds
@@ -61,8 +63,7 @@ class ScannerAgentRunner:
         self._append_log(record.stdout_log_path, f"Submitting scan {scan_id} to scanner-agent {agent_target}")
 
         try:
-            client = self._client_for_record(record)
-            created = client.create_scan_job(
+            created = self._client_for_record(record).create_scan_job(
                 container=record.container,
                 root=record.root,
                 host=record.host or None,
@@ -90,7 +91,7 @@ class ScannerAgentRunner:
             self._append_log(record.stdout_log_path, f"Created agent job {agent_job_id} with status {status}")
 
             while True:
-                status_payload = client.get_job_status(agent_job_id)
+                status_payload = self._client_for_record(record).get_job_status(agent_job_id)
                 status = _normalize_status(status_payload.get("status"))
                 error_message = _optional_text(status_payload.get("error"))
                 started_at = _optional_text(status_payload.get("started_at"))
@@ -117,12 +118,12 @@ class ScannerAgentRunner:
                         error_message=None,
                     )
                     self._append_log(record.stdout_log_path, f"Agent job {agent_job_id} status -> finished, fetching result")
-                    result_payload = client.get_job_result(agent_job_id)
+                    result_payload = self._client_for_record(record).get_job_result(agent_job_id)
                     result = result_payload.get("result")
                     if not isinstance(result, dict):
                         raise ScannerAgentClientError("Scanner agent result has an unexpected structure")
                     self._write_result_artifacts(record, result)
-                    self._download_html_artifact(record, agent_job_id, client)
+                    self._download_html_artifact(record, agent_job_id)
                     updated = self.store.update_scan(
                         scan_id,
                         status="finished",
@@ -165,9 +166,10 @@ class ScannerAgentRunner:
         json_path.parent.mkdir(parents=True, exist_ok=True)
         json_path.write_text(json.dumps(result, indent=2, ensure_ascii=False), encoding="utf-8")
 
-    def _download_html_artifact(self, record: ScanRecord, agent_job_id: str, client: Any) -> None:
+    def _download_html_artifact(self, record: ScanRecord, agent_job_id: str) -> None:
         target = Path(record.html_report_path or self.store.scan_dir(record.scan_id) / "result.html")
         try:
+            client = self._client_for_record(record)
             content = client.get_job_report(agent_job_id)
         except ScannerAgentClientError as exc:
             self._append_log(record.stdout_log_path, f"Agent HTML report is not available via API: {exc}")
@@ -190,6 +192,8 @@ class ScannerAgentRunner:
                 client_base_url = _optional_text(getattr(self.agent_client, "base_url", None))
                 if client_base_url is None or client_base_url.rstrip("/") == base_url.rstrip("/"):
                     return self.agent_client
+            if self.agent_registry is not None and record.agent_id:
+                return self.agent_registry.create_client(record.agent_id, base_url=base_url)
             return self.client_factory(base_url)
         if self.agent_client is not None:
             return self.agent_client

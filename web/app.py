@@ -27,7 +27,7 @@ def create_app(
 
     resolved_store = store or FileScanResultStore(scan_base_dir or (project_root / "runtime" / "scans"))
     resolved_loader = loader or ResultLoader()
-    registry_client_factory = (lambda _base_url: agent_client) if agent_client is not None else ScannerAgentClient
+    registry_client_factory = (lambda _base_url, token=None: agent_client) if agent_client is not None else ScannerAgentClient
     resolved_agent_registry = agent_registry or AgentRegistry.from_config(
         config_path=agents_config_path,
         env_base_url=agent_base_url or os.environ.get("SCANNER_AGENT_BASE_URL"),
@@ -40,6 +40,7 @@ def create_app(
         store=resolved_store,
         agent_client=agent_client,
         client_factory=ScannerAgentClient if agent_client is None else None,
+        agent_registry=resolved_agent_registry,
         default_agent_base_url=resolved_agent_base_url,
         async_mode=True,
     )

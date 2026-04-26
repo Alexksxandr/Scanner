@@ -5,6 +5,8 @@
 - `local` означает, что сканируется файловая система внутри scanner-container или каталог, примонтированный в него как volume.
 - `container` означает, что сканируется другой целевой контейнер через Docker CLI и Docker socket хоста.
 
+Если нужен центральный web UI для запуска scan на нескольких `scanner-agent` серверах, смотри [docs/web-ui-agent-usage.md](web-ui-agent-usage.md).
+
 ## Известные ограничения
 
 - scanner-container использует Docker socket хоста.

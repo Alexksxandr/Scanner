@@ -17,6 +17,9 @@ from core.filesystem import FilesystemAdapter, LocalFilesystemAdapter, join_targ
 
 logger = logging.getLogger("inventory.cms.moodle.inventory")
 
+PLUGIN_LIST_NAMES: tuple[str, ...] = ("all", "contrib", "core", "missing")
+PLUGIN_LIST_SUFFIXES: tuple[str, ...] = (".json", ".txt")
+
 
 class MoodlePluginsSource:
     """Run uninstall_plugins.php and save all/contrib/missing/core lists."""
@@ -129,3 +132,25 @@ class MoodlePluginsSource:
             "missing": missingd,
             "core": core,
         }
+
+
+def cleanup_saved_plugin_lists(data_dir: str | Path = "runtime/scans") -> list[Path]:
+    """Remove temporary Moodle plugin list files created during a scan."""
+
+    root = Path(data_dir)
+    removed: list[Path] = []
+    for name in PLUGIN_LIST_NAMES:
+        for suffix in PLUGIN_LIST_SUFFIXES:
+            path = root / f"{name}{suffix}"
+            try:
+                if not path.exists():
+                    continue
+                path.unlink(missing_ok=True)
+            except Exception as exc:
+                logger.warning("Failed to remove temporary plugin list %s: %s", path, exc)
+                continue
+            removed.append(path)
+    return removed
+
+
+__all__ = ["MoodlePluginsSource", "cleanup_saved_plugin_lists"]

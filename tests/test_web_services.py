@@ -1,10 +1,15 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
+from unittest.mock import patch
 
+import httpx
+
+from web.services.scanner_agent_client import ScannerAgentClient
 from web.services.result_loader import ResultLoader
 from web.services.result_store import FileScanResultStore
 from web.services.agent_runner import ScannerAgentRunner
@@ -104,6 +109,204 @@ class WebServicesTests(TestCase):
         self.assertTrue(health.available)
         self.assertEqual(checked_urls, ["http://agent-2:8001"])
 
+    def test_agent_registry_reads_token_env_and_reports_missing_env(self) -> None:
+        with patch.dict(os.environ, {"SCANNER_AGENT_SERVER_TOKEN": " env-secret \n"}, clear=False):
+            registry = AgentRegistry(
+                [
+                    AgentConfig(
+                        id="server-1",
+                        name="Server 1",
+                        base_url="http://agent-1:8001",
+                        token_env="SCANNER_AGENT_SERVER_TOKEN",
+                    )
+                ]
+            )
+            agent = registry.get_agent("server-1")
+            self.assertEqual(registry.token_for_agent(agent.id), "env-secret")
+            self.assertIsNone(agent.token_error)
+
+        with patch.dict(os.environ, {}, clear=True):
+            registry = AgentRegistry(
+                [
+                    AgentConfig(
+                        id="server-1",
+                        name="Server 1",
+                        base_url="http://agent-1:8001",
+                        token_env="SCANNER_AGENT_SERVER_TOKEN",
+                    )
+                ]
+            )
+            health = registry.health("server-1")
+            self.assertFalse(health.available)
+            self.assertIn("Token env variable SCANNER_AGENT_SERVER_TOKEN is not set for agent server-1", health.error or "")
+            with self.assertRaisesRegex(AgentRegistryError, "SCANNER_AGENT_SERVER_TOKEN"):
+                registry.create_client("server-1")
+
+    def test_agent_registry_reads_token_file_and_reports_file_errors(self) -> None:
+        with TemporaryDirectory() as tmp_dir:
+            token_file = Path(tmp_dir) / "agent.token"
+            token_file.write_text(" file-secret \n", encoding="utf-8")
+            registry = AgentRegistry(
+                [
+                    AgentConfig(
+                        id="server-1",
+                        name="Server 1",
+                        base_url="http://agent-1:8001",
+                        token_file=str(token_file),
+                    )
+                ]
+            )
+            self.assertEqual(registry.token_for_agent("server-1"), "file-secret")
+
+            missing_file = Path(tmp_dir) / "missing.token"
+            missing_registry = AgentRegistry(
+                [
+                    AgentConfig(
+                        id="server-2",
+                        name="Server 2",
+                        base_url="http://agent-2:8001",
+                        token_file=str(missing_file),
+                    )
+                ]
+            )
+            with self.assertRaisesRegex(AgentRegistryError, "not readable"):
+                missing_registry.token_for_agent("server-2")
+
+            empty_file = Path(tmp_dir) / "empty.token"
+            empty_file.write_text("\n", encoding="utf-8")
+            empty_registry = AgentRegistry(
+                [
+                    AgentConfig(
+                        id="server-3",
+                        name="Server 3",
+                        base_url="http://agent-3:8001",
+                        token_file=str(empty_file),
+                    )
+                ]
+            )
+            with self.assertRaisesRegex(AgentRegistryError, "empty"):
+                empty_registry.token_for_agent("server-3")
+
+    def test_agent_registry_token_source_priority(self) -> None:
+        with TemporaryDirectory() as tmp_dir:
+            token_file = Path(tmp_dir) / "agent.token"
+            token_file.write_text("file-secret", encoding="utf-8")
+            with patch.dict(os.environ, {"SCANNER_AGENT_PRIORITY_TOKEN": "env-secret"}, clear=False):
+                registry = AgentRegistry(
+                    [
+                        AgentConfig(
+                            id="server-1",
+                            name="Server 1",
+                            base_url="http://agent-1:8001",
+                            token_env="SCANNER_AGENT_PRIORITY_TOKEN",
+                            token_file=str(token_file),
+                            token="inline-secret",
+                        ),
+                        AgentConfig(
+                            id="server-2",
+                            name="Server 2",
+                            base_url="http://agent-2:8001",
+                            token_file=str(token_file),
+                            token="inline-secret",
+                        ),
+                        AgentConfig(
+                            id="server-3",
+                            name="Server 3",
+                            base_url="http://agent-3:8001",
+                            token="inline-secret",
+                        ),
+                    ]
+                )
+
+                self.assertEqual(registry.token_for_agent("server-1"), "env-secret")
+                self.assertEqual(registry.token_for_agent("server-2"), "file-secret")
+                self.assertEqual(registry.token_for_agent("server-3"), "inline-secret")
+
+    def test_agent_registry_rereads_token_sources_for_each_client_creation(self) -> None:
+        with TemporaryDirectory() as tmp_dir:
+            token_file = Path(tmp_dir) / "agent.token"
+            token_file.write_text("file-first", encoding="utf-8")
+            created_clients: list[tuple[str, str | None]] = []
+
+            class _Client:
+                def __init__(self, base_url: str, *, token: str | None = None) -> None:
+                    created_clients.append((base_url, token))
+
+            registry = AgentRegistry(
+                [
+                    AgentConfig(
+                        id="server-1",
+                        name="Server 1",
+                        base_url="http://agent-1:8001",
+                        token_file=str(token_file),
+                    )
+                ],
+                client_factory=_Client,
+            )
+
+            registry.create_client("server-1")
+            token_file.write_text("file-second", encoding="utf-8")
+            registry.create_client("server-1")
+
+            self.assertEqual(created_clients, [("http://agent-1:8001", "file-first"), ("http://agent-1:8001", "file-second")])
+
+    def test_scanner_agent_client_sends_token_to_protected_requests(self) -> None:
+        requests: list[dict] = []
+
+        class _FakeHttpxClient:
+            def __init__(self, **_kwargs) -> None:
+                pass
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_args) -> None:
+                return None
+
+            def request(self, method, path, json=None, headers=None):
+                requests.append({"method": method, "path": path, "json": json, "headers": headers})
+                if path.endswith("/report"):
+                    return httpx.Response(200, content=b"<html></html>")
+                return httpx.Response(200, json={"status": "ok", "job_id": "job-1", "result": {}})
+
+        with patch("web.services.scanner_agent_client.httpx.Client", _FakeHttpxClient):
+            client = ScannerAgentClient("http://agent:8001", token=" secret ")
+            client.health()
+            client.create_scan_job(container="moodle", root="/bitnami/moodle")
+            client.get_job_status("job-1")
+            client.get_job_result("job-1")
+            client.get_job_report("job-1")
+
+        self.assertIsNone(requests[0]["headers"])
+        protected_headers = [request["headers"] for request in requests[1:]]
+        self.assertEqual(
+            protected_headers,
+            [{"X-Scanner-Agent-Token": "secret"}] * 4,
+        )
+
+    def test_scanner_agent_client_omits_token_header_when_token_is_missing(self) -> None:
+        requests: list[dict] = []
+
+        class _FakeHttpxClient:
+            def __init__(self, **_kwargs) -> None:
+                pass
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_args) -> None:
+                return None
+
+            def request(self, method, path, json=None, headers=None):
+                requests.append({"headers": headers})
+                return httpx.Response(200, json={"status": "ok", "job_id": "job-1", "result": {}})
+
+        with patch("web.services.scanner_agent_client.httpx.Client", _FakeHttpxClient):
+            client = ScannerAgentClient("http://agent:8001")
+            client.create_scan_job(container="moodle", root="/bitnami/moodle")
+
+        self.assertIsNone(requests[0]["headers"])
+
     def test_result_store_creates_updates_and_lists_scan_records(self) -> None:
         with TemporaryDirectory() as tmp_dir:
             store = FileScanResultStore(Path(tmp_dir) / "scans")
@@ -131,6 +334,8 @@ class WebServicesTests(TestCase):
             self.assertEqual(meta["agent_id"], "moodle-server-1")
             self.assertEqual(meta["agent_name"], "Moodle Server 1")
             self.assertEqual(meta["agent_base_url"], "http://192.0.2.50:8001")
+            self.assertNotIn("agent_token", meta)
+            self.assertNotIn("token", meta)
 
             updated = store.update_scan(record.scan_id, status="running", started_at="2026-04-09T18:00:00+00:00")
             self.assertEqual(updated.status, "running")
@@ -298,6 +503,120 @@ class WebServicesTests(TestCase):
             persisted = store.get_scan(record.scan_id)
             self.assertEqual(persisted.agent_id, "server-2")
             self.assertEqual(persisted.agent_base_url, "http://agent-2:8001")
+
+    def test_agent_scan_runner_uses_registry_token_for_selected_agent(self) -> None:
+        with TemporaryDirectory() as tmp_dir:
+            store = FileScanResultStore(Path(tmp_dir) / "scans")
+            record = store.create_scan(
+                container="moodle",
+                host="http://localhost:8080",
+                root="/bitnami/moodle",
+                config_path="/etc/scanner.yml",
+                agent_id="server-2",
+                agent_name="Server 2",
+                agent_base_url="http://agent-2:8001",
+            )
+            created_clients: list[tuple[str, str | None]] = []
+
+            def client_factory(base_url: str, *, token: str | None = None) -> _FakeAgentClient:
+                created_clients.append((base_url, token))
+                return _FakeAgentClient(
+                    status_sequence=[
+                        {"job_id": "job-1", "status": "finished", "started_at": "2026-04-25T10:00:00+00:00", "finished_at": "2026-04-25T10:00:03+00:00", "error": None},
+                    ],
+                    result_payload={
+                        "job_id": "job-1",
+                        "status": "finished",
+                        "result": {"status": "ok", "target_mode": "container", "cms_data": {}, "findings": [], "findings_summary": {"count_total": 0}},
+                    },
+                )
+
+            registry = AgentRegistry(
+                [
+                    AgentConfig(id="server-2", name="Server 2", base_url="http://agent-2:8001", token="registry-secret"),
+                ],
+                client_factory=client_factory,
+            )
+            runner = ScannerAgentRunner(
+                store=store,
+                agent_registry=registry,
+                async_mode=False,
+                poll_interval_seconds=0,
+            )
+
+            updated = runner.start_scan(record)
+
+            self.assertEqual(updated.status, "finished")
+            self.assertEqual(created_clients[0], ("http://agent-2:8001", "registry-secret"))
+
+    def test_agent_scan_runner_rereads_registry_token_between_agent_requests(self) -> None:
+        with TemporaryDirectory() as tmp_dir:
+            token_file = Path(tmp_dir) / "agent.token"
+            token_file.write_text("first-token", encoding="utf-8")
+            store = FileScanResultStore(Path(tmp_dir) / "scans")
+            record = store.create_scan(
+                container="moodle",
+                host="http://localhost:8080",
+                root="/bitnami/moodle",
+                config_path="/etc/scanner.yml",
+                agent_id="server-2",
+                agent_name="Server 2",
+                agent_base_url="http://agent-2:8001",
+            )
+            created_tokens: list[str | None] = []
+
+            class _RotatingTokenClient:
+                def __init__(self, _base_url: str, *, token: str | None = None) -> None:
+                    self.token = token
+                    created_tokens.append(token)
+
+                def create_scan_job(self, **_kwargs):
+                    token_file.write_text("second-token", encoding="utf-8")
+                    return {"job_id": "job-1", "status": "queued"}
+
+                def get_job_status(self, _job_id: str):
+                    token_file.write_text("third-token", encoding="utf-8")
+                    return {
+                        "job_id": "job-1",
+                        "status": "finished",
+                        "started_at": "2026-04-25T10:00:00+00:00",
+                        "finished_at": "2026-04-25T10:00:03+00:00",
+                        "error": None,
+                    }
+
+                def get_job_result(self, _job_id: str):
+                    token_file.write_text("fourth-token", encoding="utf-8")
+                    return {
+                        "job_id": "job-1",
+                        "status": "finished",
+                        "result": {"status": "ok", "target_mode": "container", "cms_data": {}, "findings": [], "findings_summary": {"count_total": 0}},
+                    }
+
+                def get_job_report(self, _job_id: str):
+                    return b"<html><body>agent report</body></html>"
+
+            registry = AgentRegistry(
+                [
+                    AgentConfig(
+                        id="server-2",
+                        name="Server 2",
+                        base_url="http://agent-2:8001",
+                        token_file=str(token_file),
+                    )
+                ],
+                client_factory=_RotatingTokenClient,
+            )
+            runner = ScannerAgentRunner(
+                store=store,
+                agent_registry=registry,
+                async_mode=False,
+                poll_interval_seconds=0,
+            )
+
+            updated = runner.start_scan(record)
+
+            self.assertEqual(updated.status, "finished")
+            self.assertEqual(created_tokens, ["first-token", "second-token", "third-token", "fourth-token"])
 
     def test_agent_scan_runner_marks_failed_run_and_keeps_error_message(self) -> None:
         with TemporaryDirectory() as tmp_dir:

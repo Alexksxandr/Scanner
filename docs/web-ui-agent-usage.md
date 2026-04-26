@@ -1,72 +1,160 @@
-# Web UI + scanner-agent
+# Web UI + scanner-agent multi-server
 
-Этот файл описывает контейнерный сценарий, в котором:
+Этот файл описывает сценарий, в котором один центральный `web UI` управляет одним или несколькими `scanner-agent` серверами.
 
-- `scanner-agent` запускается в отдельном контейнере;
-- `web UI` тоже запускается в отдельном контейнере;
-- `web UI` работает как клиент `scanner-agent`;
-- пользователь запускает scan из браузера и смотрит результат в UI.
+```text
+central web UI
+  |-- scanner-agent server-1
+  |     `-- Moodle containers on server-1
+  |-- scanner-agent server-2
+  |     `-- Moodle containers on server-2
+  `-- scanner-agent server-3
+        `-- Moodle containers on server-3
+```
 
-Этот сценарий поддерживает размещение `scanner-agent` и `web UI` на разных серверах. Для HTML-отчёта `web UI` использует HTTP endpoint агента, а не прямой доступ к файловой системе агента.
+`web UI` сам не сканирует файловую систему и не требует Docker socket. Он отправляет job выбранному `scanner-agent`, передает `X-Scanner-Agent-Token`, poll'ит статус именно у этого agent, забирает JSON/HTML результат и хранит локальный snapshot в `runtime/scans/<scan_id>/`.
+
+> Do not expose scanner-agent API to the public internet without authentication, VPN/firewall restrictions, or reverse proxy access control.
 
 ## Что запускается
 
-Нужно поднять два контейнера:
+1. Один центральный `web UI`.
+2. Один или несколько `scanner-agent` сервисов.
+3. На каждом целевом сервере с Moodle: свой `scanner-agent`, доступ к Docker socket этого сервера, свой `config/scanner.yml`, свой `runtime/jobs`.
 
-1. `scanner-agent` - HTTP API, которое реально выполняет сканирование.
-2. `web UI` - интерфейс, который отправляет job в agent, poll'ит статус и показывает результат.
+Для single-agent разработки можно не создавать `config/agents.yml`: если файла нет, `web UI` использует fallback из `SCANNER_AGENT_BASE_URL`.
 
 ## Требования
 
-- Docker должен быть доступен на сервере.
-- Целевой Moodle должен работать в контейнере, например `moodle`.
-- Для agent нужен Docker socket хоста.
-- Для `web UI` должен быть задан адрес agent через `SCANNER_AGENT_BASE_URL`.
-- Для обмена между контейнерами удобнее использовать общую Docker network.
+- Docker должен быть доступен на каждом сервере, где работает `scanner-agent`.
+- Целевой Moodle должен работать в контейнере на том же сервере, где запущен соответствующий `scanner-agent`.
+- Для `scanner-agent` нужен Docker socket хоста.
+- Для `web UI` нужен список agents в `config/agents.yml` или один fallback agent через `SCANNER_AGENT_BASE_URL`.
+- `base_url` каждого agent должен быть доступен с центральной машины, где работает `web UI`.
+- Для production у каждого `scanner-agent` должен быть задан `SCANNER_AGENT_TOKEN`.
 
-## Шаг 1. Собрать image
+## API-token
+
+`scanner-agent` защищает scan/job endpoints статическим token-ом. Token задается на стороне agent:
+
+```bash
+docker run --rm \
+  --name scanner-agent \
+  -p 8001:8080 \
+  -e SCANNER_AGENT_TOKEN="change-me-long-random-token" \
+  -v /var/run/docker.sock:/var/run/docker.sock \
+  -v "$(pwd)/runtime:/app/runtime" \
+  -v "$(pwd)/config/scanner.yml:/app/config/scanner.yml:ro" \
+  scanner-agent-image
+```
+
+Если `SCANNER_AGENT_TOKEN` не задан, agent работает без auth и пишет warning в лог. Это удобно для локальной разработки, но не подходит для открытых стендов.
+
+`GET /health` остается открытым и возвращает только:
+
+```json
+{"status":"ok"}
+```
+
+Защищенные endpoints требуют заголовок:
+
+```text
+X-Scanner-Agent-Token: <token>
+```
+
+Защищены:
+
+- `POST /scan`;
+- `GET /jobs/{job_id}`;
+- `GET /jobs/{job_id}/result`;
+- `GET /jobs/{job_id}/report`;
+- `GET /jobs/{job_id}/report/html`.
+
+Если token отсутствует, agent вернет `401` с `Missing scanner agent token`. Если token неверный, agent вернет `403` с `Invalid scanner agent token`.
+
+## Конфигурация agents
+
+Рекомендуемый файл:
+
+```text
+config/agents.yml
+```
+
+В `agents.yml` не нужно хранить реальные tokens. Нужно хранить способ получить token:
+
+```yaml
+agents:
+  - id: local
+    name: Local Agent
+    base_url: http://localhost:8001
+    token_env: SCANNER_AGENT_LOCAL_TOKEN
+
+  - id: server-1
+    name: Moodle Server 1
+    base_url: http://192.0.2.11:8001
+    token_file: /app/secrets/server-1.token
+
+  - id: dev-only
+    name: Dev inline-token agent
+    base_url: http://localhost:8002
+    token: change-me-dev-only
+```
+
+Правила:
+
+- `id` должен быть уникальным.
+- `base_url` должен быть валидным `http://` или `https://` URL.
+- trailing slash в `base_url` нормализуется автоматически.
+- `token_env` имеет приоритет над `token_file`.
+- `token_file` имеет приоритет над inline `token`.
+- `token` допускается только для локального dev/test.
+- Не хранить реальные agent tokens в `agents.yml`; для реального использования применять `token_env` или `token_file`.
+
+Если `token_env` указан, но переменной окружения нет, `web UI` не запустит scan на этом agent и покажет:
+
+```text
+Token env variable SCANNER_AGENT_SERVER_1_TOKEN is not set for agent server-1
+```
+
+Если `token_file` отсутствует, не читается или пустой, `web UI` тоже не запустит scan на этом agent и покажет понятную ошибку. Значение token не выводится в UI, logs, `meta.json` или JSON snapshots.
+
+`web UI` перечитывает `token_env` или `token_file` при каждом запросе к agent API. Если содержимое уже примонтированного token-файла изменилось, новые запросы будут использовать новое значение без перезапуска `web UI`. Если изменился сам список agents в `config/agents.yml`, для появления нового agent в dropdown всё ещё нужен перезапуск `web UI`.
+
+Если `config/agents.yml` отсутствует, создается fallback agent:
+
+- `id = default`;
+- `name = Default scanner-agent`;
+- `base_url = SCANNER_AGENT_BASE_URL` или `http://localhost:8001`;
+- token не задается.
+
+## Шаг 1. Собрать images
 
 ```bash
 docker build -f Dockerfile.agent -t scanner-agent-image .
 docker build -f Dockerfile.web -t scanner-web-ui-image .
 ```
 
-## Шаг 2. Создать общую сеть
+## Шаг 2. Запустить scanner-agent
 
-```bash
-docker network create scanner-net
-```
-
-Если сеть уже существует, этот шаг можно пропустить.
-
-## Шаг 3. Запустить scanner-agent
+На каждом сервере с Moodle запусти свой agent. Пример:
 
 ```bash
 mkdir -p runtime/jobs runtime/scans
 
 docker run --rm \
   --name scanner-agent \
-  --network scanner-net \
-  -p 8081:8080 \
+  -p 8001:8080 \
+  -e SCANNER_AGENT_TOKEN="test-secret" \
   -v /var/run/docker.sock:/var/run/docker.sock \
   -v "$(pwd)/runtime:/app/runtime" \
   -v "$(pwd)/config/scanner.yml:/app/config/scanner.yml:ro" \
   scanner-agent-image
 ```
-```powershell
-docker run --rm `
-  --name scanner-agent `
-  --network scanner-net `
-  -p 8081:8080 `
-  -v /var/run/docker.sock:/var/run/docker.sock `
-  -v "$(pwd)/runtime:/app/runtime" `
-  -v "$(pwd)/config/scanner.yml:/app/config/scanner.yml:ro" `
-  scanner-agent-image
-```
-Проверка, что agent доступен:
+
+Проверка:
 
 ```bash
-curl http://localhost:8081/health
+curl http://localhost:8001/health
 ```
 
 Ожидаемый ответ:
@@ -75,29 +163,47 @@ curl http://localhost:8081/health
 {"status":"ok"}
 ```
 
-## Шаг 4. Запустить web UI в отдельном контейнере
+Проверка защищенного endpoint:
+
+```bash
+curl -i http://localhost:8001/jobs/test
+curl -i -H "X-Scanner-Agent-Token: test-secret" http://localhost:8001/jobs/test
+```
+
+Первый запрос должен вернуть `401`, второй пройдет auth и для неизвестной job вернет `404`.
+
+## Шаг 3. Запустить web UI
+
+Создай secret file:
+
+```bash
+mkdir -p secrets
+printf '%s\n' 'test-secret' > secrets/local-agent.token
+```
+
+`config/agents.yml`:
+
+```yaml
+agents:
+  - id: local
+    name: Local Agent
+    base_url: http://localhost:8001
+    token_file: /app/secrets/local-agent.token
+```
+
+Запусти `web UI` со смонтированными config и secrets:
 
 ```bash
 docker run --rm \
   --name scanner-web-ui \
-  --network scanner-net \
   -p 8000:8000 \
-  -e SCANNER_AGENT_BASE_URL=http://scanner-agent:8080 \
   -v "$(pwd)/runtime:/app/runtime" \
+  -v "$(pwd)/config:/app/config:ro" \
+  -v "$(pwd)/secrets:/app/secrets:ro" \
   scanner-web-ui-image
 ```
 
-```powershell
-docker run --rm `
-  --name scanner-web-ui `
-  --network scanner-net `
-  -p 8000:8000 `
-  -e SCANNER_AGENT_BASE_URL=http://scanner-agent:8080 `
-  -v "$(pwd)/runtime:/app/runtime" `
-  scanner-web-ui-image
-```
-
-После этого UI будет доступен по адресу:
+После запуска UI будет доступен:
 
 ```text
 http://localhost:8000
@@ -105,15 +211,25 @@ http://localhost:8000
 
 ## Как это работает
 
-- браузер обращается к `web UI`;
-- backend `web UI` вызывает `scanner-agent` по адресу из `SCANNER_AGENT_BASE_URL`;
-- `scanner-agent` запускает scan job и опрашивается `web UI`;
-- HTML-отчёт забирается из `scanner-agent` через API endpoint `/jobs/{job_id}/report`;
-- результат сохраняется:
-  - у agent в `runtime/jobs/<job_id>/`
-  - у UI в `runtime/scans/<scan_id>/`
+После отправки формы `web UI`:
 
-## Шаг 5. Запустить scan из UI
+1. читает выбранный `agent_id`;
+2. находит agent в registry;
+3. получает token из `token_env`, `token_file` или dev-only `token`;
+4. проверяет выбранный agent через `GET /health`;
+5. создает локальный scan record в `runtime/scans/<scan_id>/meta.json`;
+6. отправляет `POST /scan` на выбранный `agent_base_url` с `X-Scanner-Agent-Token`;
+7. сохраняет `agent_job_id`;
+8. poll'ит `GET /jobs/{job_id}` у сохраненного `agent_base_url` с тем же token;
+9. после `finished` получает JSON через `GET /jobs/{job_id}/result`;
+10. скачивает HTML через `GET /jobs/{job_id}/report`;
+11. сохраняет локальные snapshots `result.json` и `result.html`.
+
+Уже созданный scan продолжает использовать `agent_base_url` из своего `meta.json`. Сам token в `meta.json` не сохраняется.
+
+Token не фиксируется на весь scan: перед каждым запросом к agent API `web UI` заново создает client и заново читает token source выбранного agent.
+
+## Запуск scan из UI
 
 Открой страницу:
 
@@ -123,115 +239,174 @@ http://localhost:8000/scans/new
 
 Заполни форму:
 
-- `Container`: имя контейнера Moodle, например `moodle`
-- `Root`: путь внутри контейнера, например `/bitnami/moodle`
-- `Web host`: опционально, нужен для `web_exposure`
-- `Config path`: обычно `/app/config/scanner.yml`
-- `Label`: опциональная подпись запуска
+- `Server / Agent`: выбранный scanner-agent сервер.
+- `Container`: имя контейнера Moodle, например `moodle`.
+- `Root`: путь внутри контейнера, например `/bitnami/moodle`.
+- `Web host`: опционально, нужен для `web_exposure`.
+- `Config path`: путь к config внутри контейнера agent, обычно `/app/config/scanner.yml`.
+- `Label`: опциональная подпись запуска.
 
 Нажми `Start scan`.
 
-## Что происходит после запуска
+## Metadata scan
 
-После отправки формы `web UI`:
+В `runtime/scans/<scan_id>/meta.json` сохраняется привязка к agent:
 
-1. вызывает `POST /scan` у `scanner-agent`;
-2. получает `job_id`;
-3. сохраняет локальную запись scan в `runtime/scans/<scan_id>/`;
-4. опрашивает agent по `GET /jobs/{job_id}`;
-5. после `finished` получает результат через `GET /jobs/{job_id}/result`;
-6. сохраняет локальный snapshot артефактов и показывает summary в UI.
+```json
+{
+  "scan_id": "20260425T203534Z-1881438f",
+  "status": "running",
+  "agent_id": "moodle-server-1",
+  "agent_name": "Moodle Server 1",
+  "agent_base_url": "http://192.0.2.11:8001",
+  "agent_job_id": "abc-123",
+  "container": "moodle",
+  "root": "/bitnami/moodle",
+  "host": "mdemo.example.test:443",
+  "config_path": "/app/config/scanner.yml"
+}
+```
+
+Запрещено сохранять `agent_token`, `token` или значение token в metadata.
 
 ## Где смотреть результат
 
 В UI:
 
-- главная страница `/`
-- список запусков `/scans`
-- детальная страница `/scans/<scan_id>`
+- главная страница `/`;
+- список запусков `/scans`;
+- детальная страница `/scans/<scan_id>`;
+- HTML-отчет `/scans/<scan_id>/report`;
+- JSON snapshot `/scans/<scan_id>/json`.
 
-На детальной странице отображаются:
-
-- `job_id`
-- текущий статус job
-- `container`
-- `root`
-- `target_mode`
-- findings summary
-- instances summary
-- raw JSON result
-- кнопка `Open HTML report`, если HTML snapshot уже сохранён локально
+Список scans показывает agent/server, container, target, status, findings и ссылки на artifacts.
 
 ## Где лежат артефакты
 
-Артефакты agent:
+На стороне agent:
 
 ```text
 runtime/jobs/<job_id>/
 ```
 
-Локальные артефакты web UI:
+На стороне web UI:
 
 ```text
 runtime/scans/<scan_id>/
 ```
 
-Там будут:
+В директории scan будут:
 
-- `meta.json`
-- `stdout.log`
-- `stderr.log`
-- `result.json`
-- `result.html`
+- `meta.json`;
+- `stdout.log`;
+- `stderr.log`;
+- `result.json`;
+- `result.html`.
 
-## Пример рабочего сценария
+## Ошибки
 
-1. Поднять контейнер Moodle.
-2. Запустить `scanner-agent` в контейнере `scanner-agent`.
-3. Запустить `web UI` в контейнере `scanner-web-ui`.
-4. Открыть `http://localhost:8000/scans/new`.
-5. Указать:
-   - `Container = moodle`
-   - `Root = /bitnami/moodle`
-   - `Web host = http://moodle` если контейнер доступен по имени в Docker network
-   - или `Web host = http://host.docker.internal:8080`, если web endpoint опубликован на хост
-6. Нажать `Start scan`.
-7. Дождаться статуса `finished` на detail page.
+Типовые ситуации:
 
-## Важные замечания
+- выбранный agent недоступен: scan не создается;
+- `token_env` или `token_file` настроены неправильно: scan не создается;
+- token неверный: agent вернет `403`;
+- agent вернул ошибку при `POST /scan`: scan станет `failed`;
+- job завершилась с ошибкой: UI покажет `Scan failed: <error from agent>`;
+- agent потерял job после рестарта: UI покажет, что agent job не найден и agent мог быть перезапущен.
 
-- Если `Web host` не указан, основной scan выполнится, но `web_exposure` будет пропущен.
-- `Root` должен быть путём внутри целевого контейнера, а не на хосте.
-- `SCANNER_AGENT_BASE_URL` задаётся для `web UI` и не должен быть захардкожен в коде.
-- `web UI` не требует Docker socket.
-- `web UI` не требует прямого доступа к `runtime/jobs` на сервере агента.
-- Если agent недоступен, UI покажет понятную ошибку вместо запуска scan.
+После рестарта `scanner-agent` in-memory статусы jobs теряются. Локальные snapshots в `web UI` остаются доступными, если `result.json` и `result.html` уже были скачаны.
+
+## Smoke test с token
+
+1. Запустить agent с token:
+
+```bash
+docker run --rm \
+  --name scanner-agent \
+  -p 8001:8080 \
+  -e SCANNER_AGENT_TOKEN="test-secret" \
+  -v /var/run/docker.sock:/var/run/docker.sock \
+  -v ./runtime:/app/runtime \
+  -v ./config:/app/config \
+  scanner-agent-image
+```
+
+2. Создать secret file:
+
+```bash
+mkdir -p secrets
+echo "test-secret" > secrets/local-agent.token
+```
+
+3. Создать `config/agents.yml`:
+
+```yaml
+agents:
+  - id: local
+    name: Local Agent
+    base_url: http://localhost:8001
+    token_file: /app/secrets/local-agent.token
+```
+
+4. Запустить `web UI`:
+
+```bash
+docker run --rm \
+  -p 8000:8000 \
+  -v ./runtime:/app/runtime \
+  -v ./config:/app/config \
+  -v ./secrets:/app/secrets:ro \
+  scanner-web-ui-image
+```
+
+5. Проверить:
+
+- UI видит agent;
+- scan создается;
+- job завершается;
+- result скачивается;
+- HTML report скачивается;
+- token не отображается в UI и не попадает в `meta.json`.
 
 ## Отладка
 
 Если scan не стартует:
 
-1. проверить `curl http://localhost:8081/health`
-2. проверить, что контейнер Moodle реально существует:
+1. Проверить health выбранного agent:
+
+```bash
+curl http://<agent-host>:8001/health
+```
+
+2. Проверить auth вручную:
+
+```bash
+curl -i -H "X-Scanner-Agent-Token: <token>" http://<agent-host>:8001/jobs/test
+```
+
+3. Проверить, что `web UI` видит тот же URL, который указан в `config/agents.yml`.
+4. Проверить, что env/file с token доступен внутри контейнера `web UI`.
+5. Проверить, что контейнер Moodle существует на сервере выбранного agent:
 
 ```bash
 docker ps
 ```
 
-3. проверить, что путь существует внутри контейнера:
+6. Проверить, что путь существует внутри контейнера:
 
 ```bash
 docker exec moodle test -d /bitnami/moodle
 ```
 
-4. посмотреть локальные артефакты UI:
+7. Посмотреть локальные артефакты UI:
 
 ```text
 runtime/scans/<scan_id>/stdout.log
 runtime/scans/<scan_id>/stderr.log
+runtime/scans/<scan_id>/meta.json
 ```
 
-5. посмотреть agent-артефакты:
+8. Посмотреть agent-артефакты на выбранном сервере:
 
 ```text
 runtime/jobs/<job_id>/

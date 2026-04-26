@@ -19,12 +19,13 @@ class ScannerAgentClientError(RuntimeError):
 
 
 class ScannerAgentClient:
-    def __init__(self, base_url: str, *, timeout: float = 10.0) -> None:
+    def __init__(self, base_url: str, *, token: str | None = None, timeout: float = 10.0) -> None:
         self.base_url = base_url.rstrip("/")
+        self.token = _optional_token(token)
         self.timeout = timeout
 
     def health(self) -> dict[str, Any]:
-        return self._request("GET", "/health")
+        return self._request("GET", "/health", authenticated=False)
 
     def create_scan_job(
         self,
@@ -59,10 +60,16 @@ class ScannerAgentClient:
         path: str,
         *,
         json_payload: dict[str, Any] | None = None,
+        authenticated: bool = True,
     ) -> dict[str, Any]:
         try:
             with httpx.Client(base_url=self.base_url, timeout=self.timeout) as client:
-                response = client.request(method, path, json=json_payload)
+                response = client.request(
+                    method,
+                    path,
+                    json=json_payload,
+                    headers=self._auth_headers() if authenticated else None,
+                )
         except httpx.TimeoutException as exc:
             raise ScannerAgentClientError("Scanner agent request timed out") from exc
         except httpx.HTTPError as exc:
@@ -84,10 +91,16 @@ class ScannerAgentClient:
         self,
         method: str,
         path: str,
+        *,
+        authenticated: bool = True,
     ) -> bytes:
         try:
             with httpx.Client(base_url=self.base_url, timeout=self.timeout) as client:
-                response = client.request(method, path)
+                response = client.request(
+                    method,
+                    path,
+                    headers=self._auth_headers() if authenticated else None,
+                )
         except httpx.TimeoutException as exc:
             raise ScannerAgentClientError("Scanner agent request timed out") from exc
         except httpx.HTTPError as exc:
@@ -97,6 +110,18 @@ class ScannerAgentClient:
             raise ScannerAgentClientError(_error_message(response), status_code=response.status_code)
 
         return response.content
+
+    def _auth_headers(self) -> dict[str, str] | None:
+        if not self.token:
+            return None
+        return {"X-Scanner-Agent-Token": self.token}
+
+
+def _optional_token(value: str | None) -> str | None:
+    if value is None:
+        return None
+    token = str(value).strip()
+    return token or None
 
 
 def _error_message(response: httpx.Response) -> str:

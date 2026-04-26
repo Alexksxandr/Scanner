@@ -1,0 +1,18 @@
+agents:
+  - id: local
+    name: Local test agent
+    base_url: http://localhost:8001
+    token_env: SCANNER_AGENT_LOCAL_TOKEN
+    description: Local scanner-agent for development
+
+  - id: moodle-server-1
+    name: Moodle Server 1
+    base_url: http://192.0.2.50:8001
+    token_file: /app/secrets/moodle-server-1.token
+    description: Moodle scanner-agent on server 1
+
+  - id: dev-inline-token
+    name: Dev inline-token agent
+    base_url: http://localhost:8002
+    token: change-me-dev-only
+    description: Inline tokens are for local development only

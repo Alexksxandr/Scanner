@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
+from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 
@@ -36,7 +38,7 @@ class ScannerAgentTests(TestCase):
                 run_scan_func=fake_run_scan,
                 run_in_background=False,
             )
-            client = TestClient(create_app(service=service))
+            client = TestClient(create_app(service=service, agent_token=""))
 
             self.assertEqual(client.get("/health").json(), {"status": "ok"})
 
@@ -83,7 +85,7 @@ class ScannerAgentTests(TestCase):
 
     def test_agent_returns_404_for_unknown_job_and_422_for_bad_payload(self) -> None:
         service = ScannerAgentService(run_scan_func=lambda **_kwargs: Result(status="ok"), run_in_background=False)
-        client = TestClient(create_app(service=service))
+        client = TestClient(create_app(service=service, agent_token=""))
 
         pending = service.store.create({"container": "moodle", "root": "/bitnami/moodle"})
         pending_result = client.get(f"/jobs/{pending.job_id}/result")
@@ -97,3 +99,81 @@ class ScannerAgentTests(TestCase):
         self.assertEqual(client.get("/jobs/missing/result").status_code, 404)
         self.assertEqual(client.get("/jobs/missing/report").status_code, 404)
         self.assertEqual(client.post("/scan", json={"root": "/bitnami/moodle"}).status_code, 422)
+
+    def test_agent_token_auth_protects_scan_job_and_report_endpoints(self) -> None:
+        def fake_run_scan(**kwargs):
+            return Result(
+                status="ok",
+                host=kwargs.get("host") or kwargs["container"],
+                root=kwargs["root"],
+                target_mode="container",
+            )
+
+        with TemporaryDirectory() as tmp_dir:
+            service = ScannerAgentService(
+                jobs_root=Path(tmp_dir) / "jobs",
+                run_scan_func=fake_run_scan,
+                run_in_background=False,
+            )
+            client = TestClient(create_app(service=service, agent_token="test-secret"))
+
+            self.assertEqual(client.get("/health").status_code, 200)
+
+            missing = client.post("/scan", json={"container": "moodle", "root": "/bitnami/moodle"})
+            self.assertEqual(missing.status_code, 401)
+            self.assertEqual(missing.json()["detail"], "Missing scanner agent token")
+
+            wrong = client.post(
+                "/scan",
+                json={"container": "moodle", "root": "/bitnami/moodle"},
+                headers={"X-Scanner-Agent-Token": "wrong"},
+            )
+            self.assertEqual(wrong.status_code, 403)
+            self.assertEqual(wrong.json()["detail"], "Invalid scanner agent token")
+
+            created = client.post(
+                "/scan",
+                json={"container": "moodle", "root": "/bitnami/moodle"},
+                headers={"X-Scanner-Agent-Token": "test-secret"},
+            )
+            self.assertEqual(created.status_code, 200)
+            job_id = created.json()["job_id"]
+
+            protected_paths = [
+                f"/jobs/{job_id}",
+                f"/jobs/{job_id}/result",
+                f"/jobs/{job_id}/report",
+                f"/jobs/{job_id}/report/html",
+            ]
+            for path in protected_paths:
+                with self.subTest(path=path):
+                    self.assertEqual(client.get(path).status_code, 401)
+                    self.assertEqual(client.get(path, headers={"X-Scanner-Agent-Token": "wrong"}).status_code, 403)
+                    self.assertEqual(client.get(path, headers={"X-Scanner-Agent-Token": "test-secret"}).status_code, 200)
+
+    def test_agent_reads_env_token_for_each_protected_request(self) -> None:
+        service = ScannerAgentService(run_scan_func=lambda **_kwargs: Result(status="ok"), run_in_background=False)
+        with patch.dict(os.environ, {"SCANNER_AGENT_TOKEN": "first-secret"}, clear=False):
+            client = TestClient(create_app(service=service))
+
+            first = client.post(
+                "/scan",
+                json={"container": "moodle", "root": "/bitnami/moodle"},
+                headers={"X-Scanner-Agent-Token": "first-secret"},
+            )
+            self.assertEqual(first.status_code, 200)
+
+            os.environ["SCANNER_AGENT_TOKEN"] = "second-secret"
+            stale = client.post(
+                "/scan",
+                json={"container": "moodle", "root": "/bitnami/moodle"},
+                headers={"X-Scanner-Agent-Token": "first-secret"},
+            )
+            self.assertEqual(stale.status_code, 403)
+
+            fresh = client.post(
+                "/scan",
+                json={"container": "moodle", "root": "/bitnami/moodle"},
+                headers={"X-Scanner-Agent-Token": "second-secret"},
+            )
+            self.assertEqual(fresh.status_code, 200)

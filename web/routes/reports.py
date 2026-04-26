@@ -6,6 +6,7 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import FileResponse, Response
 
 from web.schemas import ScanRecord
+from web.services.agent_registry import AgentRegistryError
 from web.services.scanner_agent_client import ScannerAgentClientError
 
 router = APIRouter()
@@ -24,9 +25,11 @@ async def scan_report(request: Request, scan_id: str):
     if not agent_job_id:
         raise HTTPException(status_code=404, detail="HTML report is not available for this scan.")
 
-    client = _agent_client_for_record(request, record)
     try:
+        client = _agent_client_for_record(request, record)
         content = client.get_job_report(agent_job_id)
+    except AgentRegistryError as exc:
+        raise HTTPException(status_code=502, detail=f"Scanner agent is misconfigured: {exc}") from exc
     except ScannerAgentClientError as exc:
         if exc.status_code == 404:
             raise HTTPException(status_code=404, detail="HTML report is not available for this scan.") from exc
@@ -58,6 +61,8 @@ def _existing_path(raw_path: str | None) -> Path | None:
 def _agent_client_for_record(request: Request, record: ScanRecord):
     base_url = str(record.agent_base_url or "").strip()
     if base_url:
+        if record.agent_id:
+            return request.app.state.agent_registry.create_client(record.agent_id, base_url=base_url)
         return request.app.state.agent_client_factory(base_url)
     return request.app.state.agent_client
 

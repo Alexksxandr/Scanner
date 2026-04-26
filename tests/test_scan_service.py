@@ -5,6 +5,7 @@ from tempfile import TemporaryDirectory
 from unittest import TestCase
 from unittest.mock import Mock, patch
 
+from core.exceptions import ScannerRuntimeError
 from core.models import Result
 from core.scan_service import run_scan
 
@@ -44,7 +45,7 @@ class ScanServiceTests(TestCase):
             ), patch(
                 "core.scan_service.build_html_report",
                 return_value=output.with_suffix(".html"),
-            ):
+            ), patch("core.scan_service.cleanup_saved_plugin_lists") as cleanup:
                 result = run_scan(
                     host=None,
                     root="/bitnami/moodle",
@@ -54,3 +55,24 @@ class ScanServiceTests(TestCase):
 
             self.assertEqual(result.status, "ok")
             self.assertTrue(output.exists())
+            cleanup.assert_called_once_with()
+
+    def test_run_scan_cleans_temporary_plugin_lists_after_failure(self) -> None:
+        scanner = Mock()
+        scanner.run.side_effect = RuntimeError("boom")
+
+        with patch("core.scan_service.DockerFilesystemAdapter", return_value=_FakeContainerFS()), patch(
+            "core.scan_service.DockerCommandExecutor",
+            return_value=Mock(),
+        ), patch("core.scan_service.create_scanner", return_value=scanner), patch(
+            "core.scan_service.load_config_yaml",
+            return_value={},
+        ), patch("core.scan_service.cleanup_saved_plugin_lists") as cleanup:
+            with self.assertRaises(ScannerRuntimeError):
+                run_scan(
+                    host=None,
+                    root="/bitnami/moodle",
+                    container="moodle",
+                )
+
+        cleanup.assert_called_once_with()
