@@ -11,6 +11,7 @@ from typing import Any, Callable
 from web.schemas import ScanRecord
 from web.services.result_store import FileScanResultStore
 from web.services.scanner_agent_client import ScannerAgentClient, ScannerAgentClientError
+from web.services.scanner_config_store import find_scanner_config_for_agent
 
 logger = logging.getLogger("web.agent_runner")
 
@@ -24,6 +25,8 @@ class ScannerAgentRunner:
         client_factory: Callable[..., Any] | None = None,
         agent_registry: Any | None = None,
         default_agent_base_url: str | None = None,
+        scanner_config_path: str | Path | None = None,
+        scanner_config_overrides_dir: str | Path | None = None,
         async_mode: bool = True,
         poll_interval_seconds: float = 3.0,
     ) -> None:
@@ -33,6 +36,10 @@ class ScannerAgentRunner:
         self.client_factory = client_factory or ScannerAgentClient
         self.agent_registry = agent_registry
         self.default_agent_base_url = _optional_text(default_agent_base_url)
+        self.scanner_config_path = Path(scanner_config_path).expanduser() if scanner_config_path is not None else None
+        self.scanner_config_overrides_dir = (
+            Path(scanner_config_overrides_dir).expanduser() if scanner_config_overrides_dir is not None else None
+        )
         self.async_mode = async_mode
         self.poll_interval_seconds = poll_interval_seconds
         self._threads: set[threading.Thread] = set()
@@ -68,6 +75,7 @@ class ScannerAgentRunner:
                 root=record.root,
                 host=record.host or None,
                 config_path=record.config_path or None,
+                config_text=self._read_scanner_config_snapshot(record),
             )
             agent_job_id = str(created.get("job_id") or "").strip()
             if not agent_job_id:
@@ -198,6 +206,33 @@ class ScannerAgentRunner:
         if self.agent_client is not None:
             return self.agent_client
         raise ScannerAgentClientError("Scanner agent base URL is missing for this scan.")
+
+    def _read_scanner_config_snapshot(self, record: ScanRecord) -> str | None:
+        candidates: list[Path] = []
+        if self.scanner_config_path is not None:
+            candidates.append(
+                find_scanner_config_for_agent(
+                    agent_id=record.agent_id,
+                    global_path=self.scanner_config_path,
+                    overrides_dir=self.scanner_config_overrides_dir or (self.scanner_config_path.parent / "scanner.d"),
+                )
+            )
+        raw_record_config_path = _optional_text(record.config_path)
+        if raw_record_config_path:
+            candidates.append(Path(raw_record_config_path).expanduser())
+
+        seen: set[str] = set()
+        for path in candidates:
+            key = str(path)
+            if key in seen:
+                continue
+            seen.add(key)
+            try:
+                if path.exists() and path.is_file():
+                    return path.read_text(encoding="utf-8")
+            except Exception as exc:
+                raise ScannerAgentClientError(f"Failed to read scanner config snapshot {path}: {exc}") from exc
+        return None
 
     @staticmethod
     def _append_log(raw_path: str | None, message: str) -> None:

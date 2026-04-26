@@ -284,6 +284,35 @@ class WebServicesTests(TestCase):
             [{"X-Scanner-Agent-Token": "secret"}] * 4,
         )
 
+    def test_scanner_agent_client_sends_config_text_to_scan_request(self) -> None:
+        requests: list[dict] = []
+
+        class _FakeHttpxClient:
+            def __init__(self, **_kwargs) -> None:
+                pass
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_args) -> None:
+                return None
+
+            def request(self, method, path, json=None, headers=None):
+                requests.append({"method": method, "path": path, "json": json, "headers": headers})
+                return httpx.Response(200, json={"status": "ok", "job_id": "job-1"})
+
+        with patch("web.services.scanner_agent_client.httpx.Client", _FakeHttpxClient):
+            client = ScannerAgentClient("http://agent:8001")
+            client.create_scan_job(
+                container="moodle",
+                root="/bitnami/moodle",
+                config_path="/app/config/scanner.yml",
+                config_text="cms:\n  enabled: []\n",
+            )
+
+        self.assertEqual(requests[0]["json"]["config_path"], "/app/config/scanner.yml")
+        self.assertEqual(requests[0]["json"]["config_text"], "cms:\n  enabled: []\n")
+
     def test_scanner_agent_client_omits_token_header_when_token_is_missing(self) -> None:
         requests: list[dict] = []
 
@@ -434,12 +463,14 @@ class WebServicesTests(TestCase):
     def test_agent_scan_runner_marks_successful_run_finished(self) -> None:
         with TemporaryDirectory() as tmp_dir:
             base_dir = Path(tmp_dir)
+            scanner_config_path = base_dir / "scanner.yml"
+            scanner_config_path.write_text("cms:\n  enabled: []\n", encoding="utf-8")
             store = FileScanResultStore(base_dir / "scans")
             record = store.create_scan(
                 container="moodle",
                 host="http://localhost:8080",
                 root="/bitnami/moodle",
-                config_path=str(base_dir / "scanner.yml"),
+                config_path=str(scanner_config_path),
             )
             client = _FakeAgentClient(
                 status_sequence=[
@@ -452,7 +483,13 @@ class WebServicesTests(TestCase):
                     "result": {"status": "ok", "target_mode": "container", "cms_data": {}, "findings": [], "findings_summary": {"count_total": 0}},
                 },
             )
-            runner = ScannerAgentRunner(store=store, agent_client=client, async_mode=False, poll_interval_seconds=0)
+            runner = ScannerAgentRunner(
+                store=store,
+                agent_client=client,
+                scanner_config_path=scanner_config_path,
+                async_mode=False,
+                poll_interval_seconds=0,
+            )
 
             updated = runner.start_scan(record)
 
@@ -465,6 +502,97 @@ class WebServicesTests(TestCase):
             self.assertIn("agent report", Path(record.html_report_path or "").read_text(encoding="utf-8"))
             self.assertIn("Downloaded HTML report", Path(record.stdout_log_path or "").read_text(encoding="utf-8"))
             self.assertIn("finished successfully", Path(record.stdout_log_path or "").read_text(encoding="utf-8"))
+
+    def test_agent_scan_runner_sends_current_scanner_config_snapshot(self) -> None:
+        with TemporaryDirectory() as tmp_dir:
+            base_dir = Path(tmp_dir)
+            scanner_config_path = base_dir / "scanner.yml"
+            scanner_config_path.write_text("cms:\n  enabled:\n    - first\n", encoding="utf-8")
+            store = FileScanResultStore(base_dir / "scans")
+            record = store.create_scan(
+                container="moodle",
+                host="",
+                root="/bitnami/moodle",
+                config_path="/app/config/scanner.yml",
+            )
+            submitted: list[dict] = []
+
+            class _CapturingClient(_FakeAgentClient):
+                def create_scan_job(self, **kwargs):
+                    submitted.append(kwargs)
+                    return super().create_scan_job(**kwargs)
+
+            client = _CapturingClient(
+                status_sequence=[
+                    {"job_id": "job-1", "status": "finished", "started_at": None, "finished_at": None, "error": None},
+                ],
+                result_payload={
+                    "job_id": "job-1",
+                    "status": "finished",
+                    "result": {"status": "ok", "target_mode": "container", "cms_data": {}, "findings": [], "findings_summary": {"count_total": 0}},
+                },
+            )
+            runner = ScannerAgentRunner(
+                store=store,
+                agent_client=client,
+                scanner_config_path=scanner_config_path,
+                async_mode=False,
+                poll_interval_seconds=0,
+            )
+
+            scanner_config_path.write_text("cms:\n  enabled:\n    - second\n", encoding="utf-8")
+            runner.start_scan(record)
+
+            self.assertEqual(submitted[0]["config_path"], "/app/config/scanner.yml")
+            self.assertEqual(submitted[0]["config_text"], "cms:\n  enabled:\n    - second\n")
+
+    def test_agent_scan_runner_prefers_agent_specific_scanner_config_override(self) -> None:
+        with TemporaryDirectory() as tmp_dir:
+            base_dir = Path(tmp_dir)
+            scanner_config_path = base_dir / "scanner.yml"
+            scanner_config_path.write_text("cms:\n  enabled:\n    - global\n", encoding="utf-8")
+            overrides_dir = base_dir / "scanner.d"
+            overrides_dir.mkdir()
+            (overrides_dir / "server-2.yml").write_text("cms:\n  enabled:\n    - server-two\n", encoding="utf-8")
+            store = FileScanResultStore(base_dir / "scans")
+            record = store.create_scan(
+                container="moodle",
+                host="",
+                root="/bitnami/moodle",
+                config_path="/app/config/scanner.yml",
+                agent_id="server-2",
+                agent_name="Server 2",
+                agent_base_url="http://agent-2:8001",
+            )
+            submitted: list[dict] = []
+
+            class _CapturingClient(_FakeAgentClient):
+                def create_scan_job(self, **kwargs):
+                    submitted.append(kwargs)
+                    return super().create_scan_job(**kwargs)
+
+            client = _CapturingClient(
+                status_sequence=[
+                    {"job_id": "job-1", "status": "finished", "started_at": None, "finished_at": None, "error": None},
+                ],
+                result_payload={
+                    "job_id": "job-1",
+                    "status": "finished",
+                    "result": {"status": "ok", "target_mode": "container", "cms_data": {}, "findings": [], "findings_summary": {"count_total": 0}},
+                },
+            )
+            runner = ScannerAgentRunner(
+                store=store,
+                agent_client=client,
+                scanner_config_path=scanner_config_path,
+                scanner_config_overrides_dir=overrides_dir,
+                async_mode=False,
+                poll_interval_seconds=0,
+            )
+
+            runner.start_scan(record)
+
+            self.assertEqual(submitted[0]["config_text"], "cms:\n  enabled:\n    - server-two\n")
 
     def test_agent_scan_runner_uses_agent_base_url_from_metadata(self) -> None:
         with TemporaryDirectory() as tmp_dir:

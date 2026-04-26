@@ -57,11 +57,12 @@ class ScannerAgentService:
             return
 
         try:
+            config_path = self._prepare_job_config(job_id, job.payload)
             result = self.run_scan_func(
                 host=job.payload.get("host"),
                 root=job.payload["root"],
                 container=job.payload["container"],
-                config_path=job.payload.get("config_path"),
+                config_path=config_path,
             )
             report = build_scan_report(result)
             report_path: str | None = None
@@ -83,12 +84,29 @@ class ScannerAgentService:
             logger.exception("Scan job %s failed", job_id)
             self.store.mark_failed(job_id, f"{type(exc).__name__}: {exc}")
 
+    def _prepare_job_config(self, job_id: str, payload: dict[str, object]) -> object:
+        config_text = _optional_text(payload.get("config_text"))
+        if config_text is None:
+            return payload.get("config_path")
+
+        config_path = self.jobs_root / job_id / "scanner.yml"
+        config_path.parent.mkdir(parents=True, exist_ok=True)
+        config_path.write_text(config_text, encoding="utf-8")
+        return str(config_path)
+
 
 def _model_to_dict(model: ScanRequest) -> dict[str, object]:
     dump = getattr(model, "model_dump", None)
     if callable(dump):
         return dump()
     return model.dict()
+
+
+def _optional_text(value: object) -> str | None:
+    if value is None:
+        return None
+    text = str(value)
+    return text if text.strip() else None
 
 
 __all__ = ["ScannerAgentService"]

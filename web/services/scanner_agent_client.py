@@ -34,6 +34,7 @@ class ScannerAgentClient:
         root: str,
         host: str | None = None,
         config_path: str | None = None,
+        config_text: str | None = None,
     ) -> dict[str, Any]:
         payload: dict[str, Any] = {
             "container": container,
@@ -43,6 +44,8 @@ class ScannerAgentClient:
             payload["host"] = host
         if config_path:
             payload["config_path"] = config_path
+        if config_text:
+            payload["config_text"] = config_text
         return self._request("POST", "/scan", json_payload=payload)
 
     def get_job_status(self, job_id: str) -> dict[str, Any]:

@@ -19,7 +19,7 @@ async def dashboard(request: Request):
     store = request.app.state.store
     loader = request.app.state.loader
     records = store.list_scans()
-    recent = [_scan_view(record, loader.load_summary(record), store) for record in records[:5]]
+    recent = [_scan_view(record, loader.load_summary(record), store) for record in records[:6]]
     stats = {
         "total": len(records),
         "queued": sum(1 for record in records if record.status == "queued"),
@@ -58,7 +58,7 @@ async def scan_list(request: Request):
 
 @router.get("/scans/new")
 async def scan_launch_form(request: Request):
-    default_config = str((request.app.state.project_root / "config" / "scanner.yml").resolve())
+    default_config = str(Path(request.app.state.scanner_config_path).resolve())
     default_agent = request.app.state.agent_registry.default_agent()
     return request.app.state.templates.TemplateResponse(
         request,
@@ -85,9 +85,7 @@ async def create_scan(request: Request):
     root = form.get("root", "").strip()
     label = form.get("label", "").strip()
     agent_id = form.get("agent_id", "").strip() or request.app.state.agent_registry.default_agent().id
-    config_path = form.get("config_path", "").strip() or str(
-        (request.app.state.project_root / "config" / "scanner.yml").resolve()
-    )
+    config_path = form.get("config_path", "").strip() or str(Path(request.app.state.scanner_config_path).resolve())
     defaults = {
         "agent_id": agent_id,
         "container": container,

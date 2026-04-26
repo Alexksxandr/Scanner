@@ -1,0 +1,81 @@
+{% extends "base.html" %}
+
+{% block content %}
+  <section class="section admin-section">
+    <div class="section-heading">
+      <div>
+        <p class="eyebrow">Administration</p>
+        <h1>Scanner config</h1>
+        <p class="subtle-line">
+          {{ selected_config.label if selected_config else "Global default" }} - <code>{{ config_path }}</code>
+        </p>
+      </div>
+      <a class="button button-secondary" href="{{ request.url_for('download_scanner_config') }}?config_id={{ selected_config.id if selected_config else '__global__' }}">Download config</a>
+    </div>
+
+    <form method="get" action="{{ request.url_for('scanner_config_editor') }}" class="scan-form selector-form">
+      <label>
+        <span>Config target</span>
+        <select name="config_id">
+          {% for option in scanner_config_options %}
+            <option value="{{ option.id }}" {% if selected_config and option.id == selected_config.id %}selected{% endif %}>
+              {{ option.label }} - {{ option.description }}
+            </option>
+          {% endfor %}
+        </select>
+      </label>
+      <div class="form-actions">
+        <button type="submit" class="button button-secondary">Open</button>
+      </div>
+    </form>
+
+    {% if selected_config and selected_config.inherited_from_global %}
+      <div class="alert alert-warning">
+        This agent currently uses the global scanner config. Saving will create a server-specific override for {{ selected_config.label }}.
+      </div>
+    {% endif %}
+
+    {% if message %}
+      <div class="alert alert-success">
+        {{ message }}
+        {% if backup_path %}
+          <div class="subtle-line">Backup: <code>{{ backup_path }}</code></div>
+        {% endif %}
+      </div>
+    {% endif %}
+
+    {% if errors %}
+      <div class="alert alert-error">
+        {% for error in errors %}
+          <div>{{ error }}</div>
+        {% endfor %}
+      </div>
+    {% endif %}
+
+    {% if warnings %}
+      <div class="alert alert-warning">
+        {% for warning in warnings %}
+          <div>{{ warning }}</div>
+        {% endfor %}
+      </div>
+    {% endif %}
+
+    <form method="post" action="{{ request.url_for('save_scanner_config') }}" class="scan-form config-editor">
+      <input type="hidden" name="config_id" value="{{ selected_config.id if selected_config else '__global__' }}">
+      <label>
+        <span>scanner.yml</span>
+        <textarea name="config_text" spellcheck="false">{{ config_text }}</textarea>
+      </label>
+      <div class="form-actions">
+        <button type="submit" name="action" value="save" class="button button-primary">Save</button>
+        <button type="submit" name="action" value="validate" class="button button-secondary">Check YAML</button>
+        {% if selected_config and not selected_config.is_global %}
+          <button type="submit" name="action" value="copy_global" class="button button-secondary">Copy from global</button>
+        {% endif %}
+        {% if selected_config and selected_config.is_override %}
+          <button type="submit" name="action" value="delete_override" class="button button-ghost">Use global</button>
+        {% endif %}
+      </div>
+    </form>
+  </section>
+{% endblock %}

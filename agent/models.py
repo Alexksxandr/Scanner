@@ -10,6 +10,7 @@ class ScanRequest(BaseModel):
     root: str = Field(..., min_length=1)
     host: str | None = None
     config_path: str | None = None
+    config_text: str | None = None
 
     @field_validator("container", "root")
     @classmethod
@@ -26,6 +27,13 @@ class ScanRequest(BaseModel):
             return None
         stripped = value.strip()
         return stripped or None
+
+    @field_validator("config_text")
+    @classmethod
+    def _optional_config_text(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        return value if value.strip() else None
 
 
 class ScanCreatedResponse(BaseModel):

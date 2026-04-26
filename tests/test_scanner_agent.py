@@ -83,6 +83,37 @@ class ScannerAgentTests(TestCase):
         self.assertEqual(calls[0]["container"], "moodle")
         self.assertEqual(calls[0]["root"], "/bitnami/moodle")
 
+    def test_agent_uses_submitted_config_text_snapshot(self) -> None:
+        calls = []
+
+        def fake_run_scan(**kwargs):
+            calls.append(kwargs)
+            return Result(status="ok", host=kwargs["container"], root=kwargs["root"], target_mode="container")
+
+        with TemporaryDirectory() as tmp_dir:
+            service = ScannerAgentService(
+                jobs_root=Path(tmp_dir) / "jobs",
+                run_scan_func=fake_run_scan,
+                run_in_background=False,
+            )
+            client = TestClient(create_app(service=service, agent_token=""))
+
+            created = client.post(
+                "/scan",
+                json={
+                    "container": "moodle",
+                    "root": "/bitnami/moodle",
+                    "config_path": "/app/config/scanner.yml",
+                    "config_text": "cms:\n  enabled: []\n",
+                },
+            )
+
+            self.assertEqual(created.status_code, 200)
+            job_id = created.json()["job_id"]
+            config_path = Path(calls[0]["config_path"])
+            self.assertEqual(config_path, Path(tmp_dir) / "jobs" / job_id / "scanner.yml")
+            self.assertEqual(config_path.read_text(encoding="utf-8"), "cms:\n  enabled: []\n")
+
     def test_agent_returns_404_for_unknown_job_and_422_for_bad_payload(self) -> None:
         service = ScannerAgentService(run_scan_func=lambda **_kwargs: Result(status="ok"), run_in_background=False)
         client = TestClient(create_app(service=service, agent_token=""))

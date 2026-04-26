@@ -1,0 +1,54 @@
+{% extends "base.html" %}
+
+{% block content %}
+  <section class="section admin-section">
+    <div class="section-heading">
+      <div>
+        <p class="eyebrow">Administration</p>
+        <h1>Agents config</h1>
+        <p class="subtle-line"><code>{{ config_path }}</code></p>
+      </div>
+      <a class="button button-secondary" href="{{ request.url_for('download_agents_config') }}">Download config</a>
+    </div>
+
+    <div class="alert alert-warning">
+      Inline token is for dev/test only. Use <code>token_env</code> or <code>token_file</code> for real deployments.
+    </div>
+
+    {% if message %}
+      <div class="alert alert-success">
+        {{ message }}
+        {% if backup_path %}
+          <div class="subtle-line">Backup: <code>{{ backup_path }}</code></div>
+        {% endif %}
+      </div>
+    {% endif %}
+
+    {% if errors %}
+      <div class="alert alert-error">
+        {% for error in errors %}
+          <div>{{ error }}</div>
+        {% endfor %}
+      </div>
+    {% endif %}
+
+    {% if warnings %}
+      <div class="alert alert-warning">
+        {% for warning in warnings %}
+          <div>{{ warning }}</div>
+        {% endfor %}
+      </div>
+    {% endif %}
+
+    <form method="post" action="{{ request.url_for('save_agents_config') }}" class="scan-form config-editor">
+      <label>
+        <span>agents.yml</span>
+        <textarea name="config_text" spellcheck="false">{{ config_text }}</textarea>
+      </label>
+      <div class="form-actions">
+        <button type="submit" name="action" value="save" class="button button-primary">Сохранить</button>
+        <button type="submit" name="action" value="validate" class="button button-secondary">Проверить YAML</button>
+      </div>
+    </form>
+  </section>
+{% endblock %}

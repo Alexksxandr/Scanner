@@ -157,6 +157,31 @@ class WebAppRoutesTests(TestCase):
             self.assertEqual(client.get("/scans/does-not-exist").status_code, 404)
             self.assertEqual(client.get("/scans/does-not-exist/report").status_code, 404)
 
+    def test_dashboard_shows_six_recent_scans(self) -> None:
+        with TemporaryDirectory() as tmp_dir:
+            base_dir = Path(tmp_dir)
+            store = FileScanResultStore(base_dir / "scans")
+            app = create_app(
+                store=store,
+                loader=ResultLoader(),
+                runner=_FakeRunner(),
+                agent_client=_FakeAgentClient(),
+                agents_config_path=base_dir / "missing-agents.yml",
+            )
+            for index in range(7):
+                store.create_scan(
+                    container="moodle",
+                    host="",
+                    root="/bitnami/moodle",
+                    config_path=str(base_dir / "scanner.yml"),
+                    label=f"Run {index}",
+                )
+
+            response = TestClient(app).get("/")
+
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(response.text.count('class="scan-card"'), 6)
+
     def test_post_scans_saves_selected_agent_metadata(self) -> None:
         with TemporaryDirectory() as tmp_dir:
             checked_urls: list[str] = []

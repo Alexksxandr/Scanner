@@ -125,7 +125,11 @@ pre {
 }
 
 .section {
-  padding: 0;
+  padding: 22px;
+}
+
+.admin-section {
+  padding: 22px;
 }
 
 .hero-panel {
@@ -445,6 +449,10 @@ h3 {
   gap: 16px;
 }
 
+.selector-form {
+  margin-bottom: 18px;
+}
+
 .scan-form label {
   display: grid;
   gap: 8px;
@@ -452,7 +460,8 @@ h3 {
 }
 
 .scan-form input,
-.scan-form select {
+.scan-form select,
+.scan-form textarea {
   width: 100%;
   padding: 13px 14px;
   border-radius: 16px;
@@ -463,9 +472,19 @@ h3 {
 }
 
 .scan-form input:focus,
-.scan-form select:focus {
+.scan-form select:focus,
+.scan-form textarea:focus {
   outline: 2px solid rgba(30, 79, 116, 0.18);
   border-color: rgba(30, 79, 116, 0.3);
+}
+
+.scan-form textarea {
+  min-height: 520px;
+  resize: vertical;
+  line-height: 1.45;
+  font-family: Consolas, "Courier New", monospace;
+  white-space: pre;
+  overflow: auto;
 }
 
 .alert {
@@ -478,6 +497,49 @@ h3 {
   color: var(--failed);
   background: rgba(162, 49, 40, 0.10);
   border: 1px solid rgba(162, 49, 40, 0.18);
+}
+
+.alert-warning {
+  color: var(--pending);
+  background: rgba(139, 109, 57, 0.11);
+  border: 1px solid rgba(139, 109, 57, 0.18);
+}
+
+.alert-success {
+  color: var(--completed);
+  background: rgba(45, 116, 85, 0.11);
+  border: 1px solid rgba(45, 116, 85, 0.18);
+}
+
+.inline-warning,
+.inline-error {
+  margin-top: 8px;
+  font-size: 0.88rem;
+  font-weight: 700;
+}
+
+.inline-warning {
+  color: var(--pending);
+}
+
+.inline-error {
+  color: var(--failed);
+}
+
+.admin-table {
+  min-width: 1180px;
+}
+
+.health-response {
+  max-width: 360px;
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: #f5f7fa;
+  color: var(--text);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  box-shadow: none;
 }
 
 .empty-state {

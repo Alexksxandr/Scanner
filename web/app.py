@@ -7,8 +7,9 @@ from fastapi import FastAPI
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
-from web.routes import reports, scans
+from web.routes import admin, reports, scans
 from web.services import AgentRegistry, FileScanResultStore, ResultLoader, ScannerAgentClient, ScannerAgentRunner
+from web.services.agent_registry import DEFAULT_AGENTS_CONFIG_PATH
 
 
 def create_app(
@@ -21,15 +22,32 @@ def create_app(
     agent_base_url: str | None = None,
     agent_registry: AgentRegistry | None = None,
     agents_config_path: str | Path | None = None,
+    scanner_config_path: str | Path | None = None,
+    scanner_config_overrides_dir: str | Path | None = None,
 ) -> FastAPI:
     project_root = Path(__file__).resolve().parents[1]
     templates = Jinja2Templates(directory=str(project_root / "web" / "templates"))
+    resolved_agents_config_path = _resolve_app_path(
+        agents_config_path or os.environ.get("SCANNER_AGENTS_CONFIG_PATH"),
+        default=DEFAULT_AGENTS_CONFIG_PATH,
+        project_root=project_root,
+    )
+    resolved_scanner_config_path = _resolve_app_path(
+        scanner_config_path or os.environ.get("SCANNER_CONFIG_PATH"),
+        default=project_root / "config" / "scanner.yml",
+        project_root=project_root,
+    )
+    resolved_scanner_config_overrides_dir = _resolve_app_path(
+        scanner_config_overrides_dir or os.environ.get("SCANNER_CONFIG_OVERRIDES_DIR"),
+        default=resolved_scanner_config_path.parent / "scanner.d",
+        project_root=project_root,
+    )
 
     resolved_store = store or FileScanResultStore(scan_base_dir or (project_root / "runtime" / "scans"))
     resolved_loader = loader or ResultLoader()
     registry_client_factory = (lambda _base_url, token=None: agent_client) if agent_client is not None else ScannerAgentClient
     resolved_agent_registry = agent_registry or AgentRegistry.from_config(
-        config_path=agents_config_path,
+        config_path=resolved_agents_config_path,
         env_base_url=agent_base_url or os.environ.get("SCANNER_AGENT_BASE_URL"),
         client_factory=registry_client_factory,
     )
@@ -42,15 +60,21 @@ def create_app(
         client_factory=ScannerAgentClient if agent_client is None else None,
         agent_registry=resolved_agent_registry,
         default_agent_base_url=resolved_agent_base_url,
+        scanner_config_path=resolved_scanner_config_path,
+        scanner_config_overrides_dir=resolved_scanner_config_overrides_dir,
         async_mode=True,
     )
 
     app = FastAPI(title="CMS Security Scanner")
     app.state.project_root = project_root
     app.state.templates = templates
+    app.state.scanner_config_path = resolved_scanner_config_path
+    app.state.scanner_config_overrides_dir = resolved_scanner_config_overrides_dir
+    app.state.agents_config_path = resolved_agents_config_path
     app.state.store = resolved_store
     app.state.loader = resolved_loader
     app.state.agent_client = resolved_agent_client
+    app.state.agent_client_override = agent_client is not None
     app.state.agent_client_factory = resolved_agent_registry.client_factory
     app.state.agent_registry = resolved_agent_registry
     app.state.agent_base_url = resolved_agent_base_url
@@ -58,7 +82,15 @@ def create_app(
     app.mount("/static", StaticFiles(directory=str(project_root / "web" / "static")), name="static")
     app.include_router(scans.router)
     app.include_router(reports.router)
+    app.include_router(admin.router)
     return app
+
+
+def _resolve_app_path(value: str | Path | None, *, default: Path, project_root: Path) -> Path:
+    path = Path(value) if value is not None else default
+    if not path.is_absolute():
+        path = project_root / path
+    return path.resolve()
 
 
 app = create_app()

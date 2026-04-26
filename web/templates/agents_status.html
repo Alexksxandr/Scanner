@@ -1,0 +1,69 @@
+{% extends "base.html" %}
+
+{% block content %}
+  <section class="section admin-section">
+    <div class="section-heading">
+      <div>
+        <p class="eyebrow">Administration</p>
+        <h1>Agents status</h1>
+      </div>
+      <form method="post" action="{{ request.url_for('check_agents_status') }}">
+        <button type="submit" class="button button-primary">Проверить agents</button>
+      </form>
+    </div>
+
+    {% if message %}
+      <div class="alert alert-success">{{ message }}</div>
+    {% endif %}
+
+    <div class="table-shell">
+      <table class="data-table admin-table">
+        <thead>
+          <tr>
+            <th>Agent</th>
+            <th>URL</th>
+            <th>Token source</th>
+            <th>Health</th>
+            <th>HTTP</th>
+            <th>Response</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for agent in agents %}
+            <tr>
+              <td>
+                <strong>{{ agent.name }}</strong>
+                <div><code>{{ agent.id }}</code></div>
+                {% if agent.description %}
+                  <div class="muted">{{ agent.description }}</div>
+                {% endif %}
+                {% for warning in agent.warnings %}
+                  <div class="inline-warning">{{ warning }}</div>
+                {% endfor %}
+              </td>
+              <td><code>{{ agent.base_url }}</code></td>
+              <td>{{ agent.token_source }}</td>
+              <td>
+                <span class="status-badge {{ agent.health.status_class }}">{{ agent.health.status }}</span>
+                {% if agent.health.response_time_ms is not none %}
+                  <div class="muted">{{ agent.health.response_time_ms }} ms</div>
+                {% endif %}
+                {% if agent.health.error %}
+                  <div class="inline-error">{{ agent.health.error }}</div>
+                {% endif %}
+              </td>
+              <td>{{ agent.health.http_status if agent.health.http_status is not none else "n/a" }}</td>
+              <td>
+                {% if agent.health.response_text %}
+                  <pre class="health-response">{{ agent.health.response_text }}</pre>
+                {% else %}
+                  <span class="muted">n/a</span>
+                {% endif %}
+              </td>
+            </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </section>
+{% endblock %}

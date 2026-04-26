@@ -127,12 +127,7 @@ def load_agents(
     path = Path(config_path) if config_path is not None else DEFAULT_AGENTS_CONFIG_PATH
     if path.exists():
         payload = _load_config_payload(path)
-        raw_agents = payload.get("agents") if isinstance(payload, dict) else None
-        if raw_agents is None:
-            raise AgentRegistryError(f"Agents config {path} must contain an 'agents' list.")
-        if not isinstance(raw_agents, list):
-            raise AgentRegistryError(f"Agents config {path} has invalid 'agents' value.")
-        return _validate_agents([_agent_from_payload(item, source=str(path)) for item in raw_agents])
+        return load_agents_from_payload(payload, source=str(path))
 
     base_url = (env_base_url if env_base_url is not None else os.environ.get("SCANNER_AGENT_BASE_URL")) or DEFAULT_AGENT_BASE_URL
     return _validate_agents([
@@ -143,6 +138,22 @@ def load_agents(
             description="Fallback agent from SCANNER_AGENT_BASE_URL.",
         )
     ])
+
+
+def load_agents_from_text(text: str, *, source: str = "<agents.yml>") -> list[AgentConfig]:
+    payload = _load_config_payload_from_text(text, source=source)
+    return load_agents_from_payload(payload, source=source)
+
+
+def load_agents_from_payload(payload: Any, *, source: str = "<agents.yml>") -> list[AgentConfig]:
+    if not isinstance(payload, dict):
+        raise AgentRegistryError(f"Agents config {source} must be an object.")
+    raw_agents = payload.get("agents")
+    if raw_agents is None:
+        raise AgentRegistryError(f"Agents config {source} must contain an 'agents' list.")
+    if not isinstance(raw_agents, list):
+        raise AgentRegistryError(f"Agents config {source} has invalid 'agents' value.")
+    return _validate_agents([_agent_from_payload(item, source=source) for item in raw_agents])
 
 
 def get_agent(
@@ -285,6 +296,26 @@ def _load_config_payload(path: Path) -> dict[str, Any]:
     return payload
 
 
+def _load_config_payload_from_text(text: str, *, source: str) -> dict[str, Any]:
+    try:
+        import yaml  # type: ignore
+    except Exception as exc:
+        try:
+            from web.services.simple_yaml import loads
+
+            payload = loads(text) or {}
+        except Exception as fallback_exc:
+            raise AgentRegistryError(f"Failed to parse agents config {source}: {fallback_exc}") from fallback_exc
+    else:
+        try:
+            payload = yaml.safe_load(text) or {}
+        except Exception as exc:
+            raise AgentRegistryError(f"Failed to parse agents config {source}: {exc}") from exc
+    if not isinstance(payload, dict):
+        raise AgentRegistryError(f"Agents config {source} must be an object.")
+    return payload
+
+
 def _load_json_payload(path: Path) -> dict[str, Any]:
     try:
         payload = json.loads(path.read_text(encoding="utf-8"))
@@ -359,6 +390,8 @@ __all__ = [
     "AgentRegistryError",
     "DEFAULT_AGENTS_CONFIG_PATH",
     "load_agents",
+    "load_agents_from_payload",
+    "load_agents_from_text",
     "get_agent",
     "health",
 ]

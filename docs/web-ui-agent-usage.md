@@ -289,6 +289,33 @@ http://localhost:8000/scans/new
 runtime/jobs/<job_id>/
 ```
 
+## Web UI admin config pages
+
+The web UI now includes administrative pages for file-backed configuration:
+
+- `/agents` shows configured scanner agents and can run `GET /health` checks with a per-agent timeout.
+- `/config/scanner` edits `SCANNER_CONFIG_PATH` or `config/scanner.yml` by default.
+- `/config/agents` edits `SCANNER_AGENTS_CONFIG_PATH` or `config/agents.yml` by default.
+
+Both config editors validate YAML before saving, require the top-level document to be an object, create backups in `config/backups/`, and do not overwrite the current file if validation or backup creation fails.
+
+Scanner config changes affect only new scans. Already running jobs are not restarted or modified.
+
+When a scan is launched from the web UI, the UI sends a snapshot of the current `scanner.yml` to the selected `scanner-agent`. The agent writes that snapshot into `runtime/jobs/<job_id>/scanner.yml` and uses it for the job. This avoids accidental drift when the web UI and agent do not share the same `/app/config` volume. The `config_path` field remains in scan metadata and is still used as a fallback for older agents or direct agent API calls without `config_text`.
+
+Scanner config can also be edited per agent. The `/config/scanner` page has a `Config target` selector:
+
+- `Global default` edits `config/scanner.yml`.
+- A concrete agent edits `config/scanner.d/<agent_id>.yml`.
+- If an agent-specific file does not exist yet, the editor starts from the global config and saving creates the override.
+- `Use global` removes an existing agent-specific override after creating a backup.
+
+The overrides directory can be changed with `SCANNER_CONFIG_OVERRIDES_DIR`. By default it is `config/scanner.d`.
+
+After `agents.yml` is saved through the UI, the in-process agent registry is reloaded and new agent choices are available without restarting the web UI.
+
+Security note: these pages are administrative and must be available only to an administrator. The MVP does not include a production user/role system, so do not expose the web UI to the public internet without authentication, VPN/firewall restrictions, or reverse proxy access control.
+
 На стороне web UI:
 
 ```text
