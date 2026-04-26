@@ -16,6 +16,7 @@
           <thead>
             <tr>
               <th>Scan</th>
+              <th>Agent</th>
               <th>Container</th>
               <th>Target</th>
               <th>Created</th>
@@ -35,8 +36,14 @@
                   {% endif %}
                 </td>
                 <td>
-                  <div><code>{{ scan.container }}</code></div>
+                  <div>{{ scan.agent_display }}</div>
+                  {% if scan.agent_base_url %}
+                    <code class="subtle-line">{{ scan.agent_base_url }}</code>
+                  {% endif %}
                   <div class="subtle-line"><code>{{ scan.agent_job_id or "pending" }}</code></div>
+                </td>
+                <td>
+                  <div><code>{{ scan.container }}</code></div>
                 </td>
                 <td>
                   <div>{{ scan.host or "n/a" }}</div>

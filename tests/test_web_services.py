@@ -8,6 +8,7 @@ from unittest import TestCase
 from web.services.result_loader import ResultLoader
 from web.services.result_store import FileScanResultStore
 from web.services.agent_runner import ScannerAgentRunner
+from web.services.agent_registry import AgentConfig, AgentRegistry, AgentRegistryError, get_agent, load_agents
 
 
 class _FakeAgentClient:
@@ -40,6 +41,69 @@ class _FakeAgentClient:
 
 
 class WebServicesTests(TestCase):
+    def test_agent_registry_loads_yaml_and_selects_agent_by_id(self) -> None:
+        with TemporaryDirectory() as tmp_dir:
+            config_path = Path(tmp_dir) / "agents.yml"
+            config_path.write_text(
+                "\n".join(
+                    [
+                        "agents:",
+                        "  - id: local",
+                        "    name: Local test agent",
+                        "    base_url: http://localhost:8001/",
+                        "    description: Local scanner",
+                        "  - id: moodle-server-2",
+                        "    name: Moodle Server 2",
+                        "    base_url: http://192.0.2.51:8001",
+                    ]
+                ),
+                encoding="utf-8",
+            )
+
+            agents = load_agents(config_path=config_path)
+
+            self.assertEqual(len(agents), 2)
+            self.assertEqual(agents[0].base_url, "http://localhost:8001")
+            selected = get_agent("moodle-server-2", agents=agents)
+            self.assertEqual(selected.name, "Moodle Server 2")
+            self.assertEqual(selected.base_url, "http://192.0.2.51:8001")
+
+    def test_agent_registry_rejects_duplicate_ids_and_invalid_urls(self) -> None:
+        with self.assertRaisesRegex(AgentRegistryError, "Duplicate"):
+            AgentRegistry(
+                [
+                    AgentConfig(id="local", name="Local", base_url="http://localhost:8001"),
+                    AgentConfig(id="local", name="Duplicate", base_url="http://localhost:8002"),
+                ]
+            )
+
+        with self.assertRaisesRegex(AgentRegistryError, "valid HTTP URL"):
+            AgentRegistry([AgentConfig(id="broken", name="Broken", base_url="localhost:8001")])
+
+    def test_agent_registry_health_uses_selected_agent_base_url(self) -> None:
+        checked_urls: list[str] = []
+
+        class _HealthClient:
+            def __init__(self, base_url: str) -> None:
+                self.base_url = base_url
+
+            def health(self):
+                checked_urls.append(self.base_url)
+                return {"status": "ok"}
+
+        registry = AgentRegistry(
+            [
+                AgentConfig(id="server-1", name="Server 1", base_url="http://agent-1:8001"),
+                AgentConfig(id="server-2", name="Server 2", base_url="http://agent-2:8001"),
+            ],
+            client_factory=_HealthClient,
+        )
+
+        health = registry.health("server-2")
+
+        self.assertTrue(health.available)
+        self.assertEqual(checked_urls, ["http://agent-2:8001"])
+
     def test_result_store_creates_updates_and_lists_scan_records(self) -> None:
         with TemporaryDirectory() as tmp_dir:
             store = FileScanResultStore(Path(tmp_dir) / "scans")
@@ -49,14 +113,24 @@ class WebServicesTests(TestCase):
                 root="/srv/moodle",
                 config_path="/etc/scanner.yml",
                 label="Primary",
+                agent_id="moodle-server-1",
+                agent_name="Moodle Server 1",
+                agent_base_url="http://192.0.2.50:8001",
             )
 
             self.assertEqual(record.status, "queued")
             self.assertEqual(record.container, "moodle")
+            self.assertEqual(record.agent_id, "moodle-server-1")
+            self.assertEqual(record.agent_name, "Moodle Server 1")
+            self.assertEqual(record.agent_base_url, "http://192.0.2.50:8001")
             self.assertTrue(store.meta_path(record.scan_id).exists())
             self.assertTrue(str(record.html_report_path or "").endswith("result.html"))
             self.assertTrue(Path(record.stdout_log_path or "").exists())
             self.assertTrue(Path(record.stderr_log_path or "").exists())
+            meta = json.loads(store.meta_path(record.scan_id).read_text(encoding="utf-8"))
+            self.assertEqual(meta["agent_id"], "moodle-server-1")
+            self.assertEqual(meta["agent_name"], "Moodle Server 1")
+            self.assertEqual(meta["agent_base_url"], "http://192.0.2.50:8001")
 
             updated = store.update_scan(record.scan_id, status="running", started_at="2026-04-09T18:00:00+00:00")
             self.assertEqual(updated.status, "running")
@@ -186,6 +260,44 @@ class WebServicesTests(TestCase):
             self.assertIn("agent report", Path(record.html_report_path or "").read_text(encoding="utf-8"))
             self.assertIn("Downloaded HTML report", Path(record.stdout_log_path or "").read_text(encoding="utf-8"))
             self.assertIn("finished successfully", Path(record.stdout_log_path or "").read_text(encoding="utf-8"))
+
+    def test_agent_scan_runner_uses_agent_base_url_from_metadata(self) -> None:
+        with TemporaryDirectory() as tmp_dir:
+            store = FileScanResultStore(Path(tmp_dir) / "scans")
+            record = store.create_scan(
+                container="moodle",
+                host="http://localhost:8080",
+                root="/bitnami/moodle",
+                config_path="/etc/scanner.yml",
+                agent_id="server-2",
+                agent_name="Server 2",
+                agent_base_url="http://agent-2:8001",
+            )
+            created_clients: list[tuple[str, _FakeAgentClient]] = []
+
+            def client_factory(base_url: str) -> _FakeAgentClient:
+                client = _FakeAgentClient(
+                    status_sequence=[
+                        {"job_id": "job-1", "status": "finished", "started_at": "2026-04-25T10:00:00+00:00", "finished_at": "2026-04-25T10:00:03+00:00", "error": None},
+                    ],
+                    result_payload={
+                        "job_id": "job-1",
+                        "status": "finished",
+                        "result": {"status": "ok", "target_mode": "container", "cms_data": {}, "findings": [], "findings_summary": {"count_total": 0}},
+                    },
+                )
+                created_clients.append((base_url, client))
+                return client
+
+            runner = ScannerAgentRunner(store=store, client_factory=client_factory, async_mode=False, poll_interval_seconds=0)
+
+            updated = runner.start_scan(record)
+
+            self.assertEqual(updated.status, "finished")
+            self.assertEqual(created_clients[0][0], "http://agent-2:8001")
+            persisted = store.get_scan(record.scan_id)
+            self.assertEqual(persisted.agent_id, "server-2")
+            self.assertEqual(persisted.agent_base_url, "http://agent-2:8001")
 
     def test_agent_scan_runner_marks_failed_run_and_keeps_error_message(self) -> None:
         with TemporaryDirectory() as tmp_dir:

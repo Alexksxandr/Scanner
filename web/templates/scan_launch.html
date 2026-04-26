@@ -11,13 +11,16 @@
 
     <article class="form-card">
       <div class="inline-meta">
-        <span class="status-badge {{ agent_health.status_class }}">{{ agent_health.status_label }}</span>
-        <code>{{ agent_health.base_url }}</code>
+        <span class="status-badge status-pending">{{ agents|length }} agent{{ "" if agents|length == 1 else "s" }}</span>
+        {% if selected_agent_health %}
+          <span class="status-badge {{ selected_agent_health.status_class }}">{{ selected_agent_health.status_label }}</span>
+          <code>{{ selected_agent_health.base_url }}</code>
+        {% endif %}
       </div>
 
-      {% if agent_health.error %}
+      {% if selected_agent_health and selected_agent_health.error %}
         <div class="alert alert-error">
-          <strong>Agent connection:</strong> {{ agent_health.error }}
+          <strong>Agent connection:</strong> {{ selected_agent_health.error }}
         </div>
       {% endif %}
 
@@ -26,6 +29,17 @@
       {% endif %}
 
       <form method="post" action="{{ request.url_for('create_scan') }}" class="scan-form">
+        <label>
+          <span>Server / Agent</span>
+          <select name="agent_id" required>
+            {% for agent in agents %}
+              <option value="{{ agent.id }}" {% if agent.id == selected_agent_id %}selected{% endif %}>
+                {{ agent.name }} - {{ agent.base_url }}
+              </option>
+            {% endfor %}
+          </select>
+        </label>
+
         <label>
           <span>Container</span>
           <input type="text" name="container" value="{{ defaults.container }}" placeholder="moodle" required>

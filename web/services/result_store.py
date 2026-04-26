@@ -24,6 +24,9 @@ class FileScanResultStore:
         root: str,
         config_path: str,
         label: str | None = None,
+        agent_id: str | None = None,
+        agent_name: str | None = None,
+        agent_base_url: str | None = None,
     ) -> ScanRecord:
         scan_id = self._generate_scan_id()
         scan_dir = self.scan_dir(scan_id)
@@ -36,6 +39,9 @@ class FileScanResultStore:
             root=root.strip(),
             config_path=config_path.strip(),
             label=_optional_text(label),
+            agent_id=_optional_text(agent_id),
+            agent_name=_optional_text(agent_name),
+            agent_base_url=_optional_text(agent_base_url),
             created_at=_utc_now(),
             status="queued",
             json_report_path=str(scan_dir / "result.json"),

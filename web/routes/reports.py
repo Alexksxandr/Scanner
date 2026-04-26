@@ -5,6 +5,7 @@ from pathlib import Path
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import FileResponse, Response
 
+from web.schemas import ScanRecord
 from web.services.scanner_agent_client import ScannerAgentClientError
 
 router = APIRouter()
@@ -23,8 +24,9 @@ async def scan_report(request: Request, scan_id: str):
     if not agent_job_id:
         raise HTTPException(status_code=404, detail="HTML report is not available for this scan.")
 
+    client = _agent_client_for_record(request, record)
     try:
-        content = request.app.state.agent_client.get_job_report(agent_job_id)
+        content = client.get_job_report(agent_job_id)
     except ScannerAgentClientError as exc:
         if exc.status_code == 404:
             raise HTTPException(status_code=404, detail="HTML report is not available for this scan.") from exc
@@ -51,6 +53,13 @@ def _existing_path(raw_path: str | None) -> Path | None:
     if not path.exists():
         return None
     return path
+
+
+def _agent_client_for_record(request: Request, record: ScanRecord):
+    base_url = str(record.agent_base_url or "").strip()
+    if base_url:
+        return request.app.state.agent_client_factory(base_url)
+    return request.app.state.agent_client
 
 
 __all__ = ["router"]

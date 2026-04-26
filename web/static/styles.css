@@ -400,7 +400,7 @@ h3 {
 .data-table {
   width: 100%;
   border-collapse: collapse;
-  min-width: 960px;
+  min-width: 1080px;
 }
 
 .data-table th,
@@ -451,7 +451,8 @@ h3 {
   font-weight: 700;
 }
 
-.scan-form input {
+.scan-form input,
+.scan-form select {
   width: 100%;
   padding: 13px 14px;
   border-radius: 16px;
@@ -461,7 +462,8 @@ h3 {
   color: var(--text);
 }
 
-.scan-form input:focus {
+.scan-form input:focus,
+.scan-form select:focus {
   outline: 2px solid rgba(30, 79, 116, 0.18);
   border-color: rgba(30, 79, 116, 0.3);
 }

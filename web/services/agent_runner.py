@@ -6,7 +6,7 @@ import threading
 import time
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from web.schemas import ScanRecord
 from web.services.result_store import FileScanResultStore
@@ -20,12 +20,17 @@ class ScannerAgentRunner:
         self,
         *,
         store: FileScanResultStore,
-        agent_client: ScannerAgentClient,
+        agent_client: Any | None = None,
+        client_factory: Callable[[str], Any] | None = None,
+        default_agent_base_url: str | None = None,
         async_mode: bool = True,
         poll_interval_seconds: float = 3.0,
     ) -> None:
         self.store = store
         self.agent_client = agent_client
+        self._client_factory_provided = client_factory is not None
+        self.client_factory = client_factory or ScannerAgentClient
+        self.default_agent_base_url = _optional_text(default_agent_base_url)
         self.async_mode = async_mode
         self.poll_interval_seconds = poll_interval_seconds
         self._threads: set[threading.Thread] = set()
@@ -52,10 +57,12 @@ class ScannerAgentRunner:
             raise FileNotFoundError(f"Scan record not found: {scan_id}")
 
         self.store.ensure_log_files(record)
-        self._append_log(record.stdout_log_path, f"Submitting scan {scan_id} to scanner-agent")
+        agent_target = record.agent_base_url or self.default_agent_base_url or "configured scanner-agent"
+        self._append_log(record.stdout_log_path, f"Submitting scan {scan_id} to scanner-agent {agent_target}")
 
         try:
-            created = self.agent_client.create_scan_job(
+            client = self._client_for_record(record)
+            created = client.create_scan_job(
                 container=record.container,
                 root=record.root,
                 host=record.host or None,
@@ -66,19 +73,24 @@ class ScannerAgentRunner:
                 raise ScannerAgentClientError("Scanner agent did not return job_id")
 
             status = _normalize_status(created.get("status"))
+            changes: dict[str, Any] = {
+                "status": status,
+                "agent_job_id": agent_job_id,
+                "started_at": None,
+                "finished_at": None,
+                "exit_code": None,
+                "error_message": None,
+            }
+            if not record.agent_base_url and self.default_agent_base_url:
+                changes["agent_base_url"] = self.default_agent_base_url
             record = self.store.update_scan(
                 scan_id,
-                status=status,
-                agent_job_id=agent_job_id,
-                started_at=None,
-                finished_at=None,
-                exit_code=None,
-                error_message=None,
+                **changes,
             )
             self._append_log(record.stdout_log_path, f"Created agent job {agent_job_id} with status {status}")
 
             while True:
-                status_payload = self.agent_client.get_job_status(agent_job_id)
+                status_payload = client.get_job_status(agent_job_id)
                 status = _normalize_status(status_payload.get("status"))
                 error_message = _optional_text(status_payload.get("error"))
                 started_at = _optional_text(status_payload.get("started_at"))
@@ -105,12 +117,12 @@ class ScannerAgentRunner:
                         error_message=None,
                     )
                     self._append_log(record.stdout_log_path, f"Agent job {agent_job_id} status -> finished, fetching result")
-                    result_payload = self.agent_client.get_job_result(agent_job_id)
+                    result_payload = client.get_job_result(agent_job_id)
                     result = result_payload.get("result")
                     if not isinstance(result, dict):
                         raise ScannerAgentClientError("Scanner agent result has an unexpected structure")
                     self._write_result_artifacts(record, result)
-                    self._download_html_artifact(record, agent_job_id)
+                    self._download_html_artifact(record, agent_job_id, client)
                     updated = self.store.update_scan(
                         scan_id,
                         status="finished",
@@ -153,10 +165,10 @@ class ScannerAgentRunner:
         json_path.parent.mkdir(parents=True, exist_ok=True)
         json_path.write_text(json.dumps(result, indent=2, ensure_ascii=False), encoding="utf-8")
 
-    def _download_html_artifact(self, record: ScanRecord, agent_job_id: str) -> None:
+    def _download_html_artifact(self, record: ScanRecord, agent_job_id: str, client: Any) -> None:
         target = Path(record.html_report_path or self.store.scan_dir(record.scan_id) / "result.html")
         try:
-            content = self.agent_client.get_job_report(agent_job_id)
+            content = client.get_job_report(agent_job_id)
         except ScannerAgentClientError as exc:
             self._append_log(record.stdout_log_path, f"Agent HTML report is not available via API: {exc}")
             source = self.store.agent_job_html_path(agent_job_id)
@@ -170,6 +182,18 @@ class ScannerAgentRunner:
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(content)
         self._append_log(record.stdout_log_path, f"Downloaded HTML report to {target}")
+
+    def _client_for_record(self, record: ScanRecord) -> Any:
+        base_url = _optional_text(record.agent_base_url) or self.default_agent_base_url
+        if base_url:
+            if self.agent_client is not None and not self._client_factory_provided:
+                client_base_url = _optional_text(getattr(self.agent_client, "base_url", None))
+                if client_base_url is None or client_base_url.rstrip("/") == base_url.rstrip("/"):
+                    return self.agent_client
+            return self.client_factory(base_url)
+        if self.agent_client is not None:
+            return self.agent_client
+        raise ScannerAgentClientError("Scanner agent base URL is missing for this scan.")
 
     @staticmethod
     def _append_log(raw_path: str | None, message: str) -> None:

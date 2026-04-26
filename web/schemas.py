@@ -16,6 +16,9 @@ class ScanRecord:
     created_at: str
     status: str
     label: str | None = None
+    agent_id: str | None = None
+    agent_name: str | None = None
+    agent_base_url: str | None = None
     agent_job_id: str | None = None
     started_at: str | None = None
     finished_at: str | None = None
@@ -43,6 +46,9 @@ class ScanRecord:
             created_at=str(payload.get("created_at", "")),
             status=str(payload.get("status", "queued") or "queued"),
             label=_optional_str(payload.get("label")),
+            agent_id=_optional_str(payload.get("agent_id")),
+            agent_name=_optional_str(payload.get("agent_name")),
+            agent_base_url=_optional_str(payload.get("agent_base_url")),
             agent_job_id=_optional_str(payload.get("agent_job_id")),
             started_at=_optional_str(payload.get("started_at")),
             finished_at=_optional_str(payload.get("finished_at")),

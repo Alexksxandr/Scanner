@@ -8,6 +8,7 @@ from unittest import TestCase
 from fastapi.testclient import TestClient
 
 from web.app import create_app
+from web.services.agent_registry import AgentConfig, AgentRegistry
 from web.services.result_loader import ResultLoader
 from web.services.result_store import FileScanResultStore
 from web.services.scanner_agent_client import ScannerAgentClientError
@@ -141,6 +142,93 @@ class WebAppRoutesTests(TestCase):
 
             self.assertEqual(client.get("/scans/does-not-exist").status_code, 404)
             self.assertEqual(client.get("/scans/does-not-exist/report").status_code, 404)
+
+    def test_post_scans_saves_selected_agent_metadata(self) -> None:
+        with TemporaryDirectory() as tmp_dir:
+            checked_urls: list[str] = []
+
+            class _HealthClient:
+                def __init__(self, base_url: str) -> None:
+                    self.base_url = base_url
+
+                def health(self):
+                    checked_urls.append(self.base_url)
+                    return {"status": "ok"}
+
+            store = FileScanResultStore(Path(tmp_dir) / "scans")
+            runner = _FakeRunner()
+            registry = AgentRegistry(
+                [
+                    AgentConfig(id="server-1", name="Server 1", base_url="http://agent-1:8001"),
+                    AgentConfig(id="server-2", name="Server 2", base_url="http://agent-2:8001"),
+                ],
+                client_factory=_HealthClient,
+            )
+            app = create_app(store=store, loader=ResultLoader(), runner=runner, agent_registry=registry)
+            client = TestClient(app)
+
+            response = client.post(
+                "/scans",
+                data={
+                    "agent_id": "server-2",
+                    "container": "moodle",
+                    "host": "http://127.0.0.1:8080",
+                    "root": "/bitnami/moodle",
+                    "config_path": "/etc/scanner.yml",
+                    "label": "Remote job",
+                },
+                follow_redirects=False,
+            )
+
+            self.assertEqual(response.status_code, 303)
+            self.assertEqual(checked_urls, ["http://agent-2:8001"])
+            self.assertEqual(len(runner.started), 1)
+            created = store.list_scans()[0]
+            self.assertEqual(created.agent_id, "server-2")
+            self.assertEqual(created.agent_name, "Server 2")
+            self.assertEqual(created.agent_base_url, "http://agent-2:8001")
+
+    def test_report_fetch_uses_agent_base_url_from_scan_metadata(self) -> None:
+        with TemporaryDirectory() as tmp_dir:
+            report_requests: list[tuple[str, str]] = []
+
+            class _ReportClient:
+                def __init__(self, base_url: str) -> None:
+                    self.base_url = base_url
+
+                def health(self):
+                    return {"status": "ok"}
+
+                def get_job_report(self, job_id: str):
+                    report_requests.append((self.base_url, job_id))
+                    return b"<html><body>Remote server 2 report</body></html>"
+
+            store = FileScanResultStore(Path(tmp_dir) / "scans")
+            registry = AgentRegistry(
+                [
+                    AgentConfig(id="server-1", name="Server 1", base_url="http://agent-1:8001"),
+                    AgentConfig(id="server-2", name="Server 2", base_url="http://agent-2:8001"),
+                ],
+                client_factory=_ReportClient,
+            )
+            app = create_app(store=store, loader=ResultLoader(), runner=_FakeRunner(), agent_registry=registry)
+            record = store.create_scan(
+                container="moodle",
+                host="",
+                root="/bitnami/moodle",
+                config_path="/etc/scanner.yml",
+                agent_id="server-2",
+                agent_name="Server 2",
+                agent_base_url="http://agent-2:8001",
+            )
+            store.update_scan(record.scan_id, status="finished", agent_job_id="job-2")
+            client = TestClient(app)
+
+            response = client.get(f"/scans/{record.scan_id}/report")
+
+            self.assertEqual(response.status_code, 200)
+            self.assertIn("Remote server 2 report", response.text)
+            self.assertEqual(report_requests, [("http://agent-2:8001", "job-2")])
 
     def test_post_scans_returns_clear_error_when_agent_is_unavailable(self) -> None:
         with TemporaryDirectory() as tmp_dir:

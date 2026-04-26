@@ -9,7 +9,7 @@ from fastapi import APIRouter, Request
 from fastapi.responses import RedirectResponse
 
 from web.schemas import ResultSummary, ScanRecord
-from web.services.scanner_agent_client import ScannerAgentClientError
+from web.services.agent_registry import AgentConfig, AgentHealth, AgentRegistryError
 
 router = APIRouter()
 
@@ -27,7 +27,7 @@ async def dashboard(request: Request):
         "finished": sum(1 for record in records if record.status in {"finished", "completed"}),
         "failed": sum(1 for record in records if record.status == "failed"),
     }
-    agent_health = _agent_health_view(request)
+    agents = _agents_view(request.app.state.agent_registry.all())
     return request.app.state.templates.TemplateResponse(
         request,
         "index.html",
@@ -35,7 +35,8 @@ async def dashboard(request: Request):
             "page_title": "CMS Security Scanner",
             "stats": stats,
             "recent_scans": recent,
-            "agent_health": agent_health,
+            "agents": agents,
+            "agents_count": len(agents),
         },
     )
 
@@ -58,21 +59,21 @@ async def scan_list(request: Request):
 @router.get("/scans/new")
 async def scan_launch_form(request: Request):
     default_config = str((request.app.state.project_root / "config" / "scanner.yml").resolve())
+    default_agent = request.app.state.agent_registry.default_agent()
     return request.app.state.templates.TemplateResponse(
         request,
         "scan_launch.html",
-        {
-            "page_title": "Launch scan",
-            "defaults": {
+        _scan_form_context(
+            request,
+            defaults={
+                "agent_id": default_agent.id,
                 "container": "moodle",
                 "host": "",
                 "root": "/bitnami/moodle",
                 "label": "",
                 "config_path": default_config,
             },
-            "error": None,
-            "agent_health": _agent_health_view(request),
-        },
+        ),
     )
 
 
@@ -83,47 +84,52 @@ async def create_scan(request: Request):
     host = form.get("host", "").strip()
     root = form.get("root", "").strip()
     label = form.get("label", "").strip()
+    agent_id = form.get("agent_id", "").strip() or request.app.state.agent_registry.default_agent().id
     config_path = form.get("config_path", "").strip() or str(
         (request.app.state.project_root / "config" / "scanner.yml").resolve()
     )
+    defaults = {
+        "agent_id": agent_id,
+        "container": container,
+        "host": host,
+        "root": root,
+        "label": label,
+        "config_path": config_path,
+    }
+
+    try:
+        agent = request.app.state.agent_registry.get_agent(agent_id)
+    except AgentRegistryError as exc:
+        return request.app.state.templates.TemplateResponse(
+            request,
+            "scan_launch.html",
+            _scan_form_context(request, defaults=defaults, error=str(exc)),
+            status_code=400,
+        )
 
     if not container or not root:
         return request.app.state.templates.TemplateResponse(
             request,
             "scan_launch.html",
-            {
-                "page_title": "Launch scan",
-                "defaults": {
-                    "container": container,
-                    "host": host,
-                    "root": root,
-                    "label": label,
-                    "config_path": config_path,
-                },
-                "error": "Container and root are required to start a scan.",
-                "agent_health": _agent_health_view(request),
-            },
+            _scan_form_context(
+                request,
+                defaults=defaults,
+                error="Container and root are required to start a scan.",
+            ),
             status_code=400,
         )
 
-    try:
-        request.app.state.agent_client.health()
-    except ScannerAgentClientError as exc:
+    agent_health = request.app.state.agent_registry.health(agent.id)
+    if not agent_health.available:
         return request.app.state.templates.TemplateResponse(
             request,
             "scan_launch.html",
-            {
-                "page_title": "Launch scan",
-                "defaults": {
-                    "container": container,
-                    "host": host,
-                    "root": root,
-                    "label": label,
-                    "config_path": config_path,
-                },
-                "error": f"Scanner-agent is unavailable: {exc}",
-                "agent_health": _agent_health_view(request),
-            },
+            _scan_form_context(
+                request,
+                defaults=defaults,
+                error=f"Scanner-agent is unavailable: Could not connect to agent {agent.name}: {agent_health.error or agent_health.status}",
+                selected_agent_health=agent_health,
+            ),
             status_code=502,
         )
 
@@ -133,6 +139,9 @@ async def create_scan(request: Request):
         root=root,
         config_path=config_path,
         label=label or None,
+        agent_id=agent.id,
+        agent_name=agent.name,
+        agent_base_url=agent.base_url,
     )
     request.app.state.runner.start_scan(record)
     return RedirectResponse(
@@ -190,6 +199,10 @@ def _scan_view(record: ScanRecord, summary: ResultSummary, store) -> dict[str, A
     json_available = _path_exists(record.json_report_path)
     return {
         "scan_id": record.scan_id,
+        "agent_id": record.agent_id,
+        "agent_name": record.agent_name,
+        "agent_base_url": record.agent_base_url,
+        "agent_display": record.agent_name or record.agent_id or "Legacy default agent",
         "agent_job_id": record.agent_job_id,
         "label": record.label,
         "container": record.container,
@@ -268,29 +281,48 @@ def _path_exists(raw_path: str | None) -> bool:
     return Path(raw_path).exists()
 
 
-def _agent_health_view(request: Request) -> dict[str, Any]:
-    client = request.app.state.agent_client
-    base_url = str(request.app.state.agent_base_url)
-    try:
-        payload = client.health()
-        status = str(payload.get("status") or "unknown")
-        return {
-            "available": status == "ok",
-            "status": status,
-            "status_label": "Connected" if status == "ok" else status.title(),
-            "status_class": "status-completed" if status == "ok" else "status-failed",
-            "base_url": base_url,
-            "error": None,
+def _scan_form_context(
+    request: Request,
+    *,
+    defaults: dict[str, str],
+    error: str | None = None,
+    selected_agent_health: AgentHealth | None = None,
+) -> dict[str, Any]:
+    agents = request.app.state.agent_registry.all()
+    selected_agent_id = defaults.get("agent_id") or (agents[0].id if agents else "")
+    return {
+        "page_title": "Launch scan",
+        "defaults": defaults,
+        "agents": _agents_view(agents),
+        "selected_agent_id": selected_agent_id,
+        "selected_agent_health": _agent_health_view(selected_agent_health),
+        "error": error,
+    }
+
+
+def _agents_view(agents: list[AgentConfig]) -> list[dict[str, str | None]]:
+    return [
+        {
+            "id": agent.id,
+            "name": agent.name,
+            "base_url": agent.base_url,
+            "description": agent.description,
         }
-    except ScannerAgentClientError as exc:
-        return {
-            "available": False,
-            "status": "unavailable",
-            "status_label": "Unavailable",
-            "status_class": "status-failed",
-            "base_url": base_url,
-            "error": str(exc),
-        }
+        for agent in agents
+    ]
+
+
+def _agent_health_view(health: AgentHealth | None) -> dict[str, Any] | None:
+    if health is None:
+        return None
+    return {
+        "available": health.available,
+        "status": health.status,
+        "status_label": "Connected" if health.available else "Unavailable",
+        "status_class": "status-completed" if health.available else "status-failed",
+        "base_url": health.agent.base_url,
+        "error": health.error,
+    }
 
 
 __all__ = ["router"]

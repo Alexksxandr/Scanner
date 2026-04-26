@@ -2,3 +2,4 @@ fastapi
 jinja2
 uvicorn
 httpx
+PyYAML>=6.0.1,<7

@@ -35,8 +35,8 @@
         <strong>{{ stats.failed }}</strong>
       </article>
       <article class="metric-card">
-        <span>Agent</span>
-        <strong>{{ agent_health.status_label }}</strong>
+        <span>Agents</span>
+        <strong>{{ agents_count }}</strong>
       </article>
     </div>
   </section>
@@ -57,6 +57,7 @@
             <h3>{{ scan.label or scan.container }}</h3>
             <p class="muted"><code>{{ scan.container }}</code> · {{ scan.host or "no web host" }}</p>
             <dl class="meta-list compact">
+              <div><dt>Agent</dt><dd>{{ scan.agent_display }}</dd></div>
               <div><dt>Created</dt><dd>{{ scan.created_at }}</dd></div>
               <div><dt>Root</dt><dd><code>{{ scan.root }}</code></dd></div>
               <div><dt>Findings</dt><dd>{{ scan.findings_total if scan.findings_total is not none else "n/a" }}</dd></div>

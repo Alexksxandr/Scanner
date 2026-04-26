@@ -108,6 +108,8 @@ def _error_message(response: httpx.Response) -> str:
 
     if isinstance(payload, dict):
         detail = payload.get("detail")
+        if response.status_code == 404 and isinstance(detail, str) and "job not found" in detail.lower():
+            return "Agent job not found. The agent may have been restarted."
         if isinstance(detail, dict):
             status = detail.get("status")
             error = detail.get("error")

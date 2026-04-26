@@ -18,6 +18,8 @@
 
   <dl class="meta-list">
     <div><dt>Scan ID</dt><dd><code>{{ scan.scan_id }}</code></dd></div>
+    <div><dt>Agent</dt><dd>{{ scan.agent_display }}</dd></div>
+    <div><dt>Agent URL</dt><dd><code>{{ scan.agent_base_url or "n/a" }}</code></dd></div>
     <div><dt>Agent job</dt><dd><code>{{ scan.agent_job_id or "pending" }}</code></dd></div>
     <div><dt>Container</dt><dd><code>{{ scan.container }}</code></dd></div>
     <div><dt>Root</dt><dd><code>{{ scan.root }}</code></dd></div>
