@@ -151,6 +151,19 @@ docker run --rm \
   scanner-agent-image
 ```
 
+```powershell
+mkdir -p runtime/jobs runtime/scans
+
+docker run --rm `
+  --name scanner-agent `
+  -p 8001:8080 `
+  -e SCANNER_AGENT_TOKEN="test-secret" `
+  -v /var/run/docker.sock:/var/run/docker.sock `
+  -v "$(pwd)/runtime:/app/runtime" `
+  -v "$(pwd)/config/scanner.yml:/app/config/scanner.yml:ro" `
+  scanner-agent-image
+```
+
 Проверка:
 
 ```bash
@@ -198,8 +211,18 @@ docker run --rm \
   --name scanner-web-ui \
   -p 8000:8000 \
   -v "$(pwd)/runtime:/app/runtime" \
-  -v "$(pwd)/config:/app/config:ro" \
+  -v "$(pwd)/config:/app/config" \
   -v "$(pwd)/secrets:/app/secrets:ro" \
+  scanner-web-ui-image
+```
+
+```powershell
+docker run --rm `
+  --name scanner-web-ui `
+  -p 8000:8000 `
+  -v "$(pwd)/runtime:/app/runtime" `
+  -v "$(pwd)/config:/app/config" `
+  -v "$(pwd)/secrets:/app/secrets:ro" `
   scanner-web-ui-image
 ```
 

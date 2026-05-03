@@ -152,10 +152,51 @@ class WebAppRoutesTests(TestCase):
             self.assertEqual(len(runner.started), 1)
             created = store.list_scans()[0]
             self.assertEqual(created.container, "moodle")
+            self.assertEqual(created.status, "running")
+            self.assertIsNotNone(created.started_at)
             self.assertIn(created.scan_id, create_response.headers["location"])
 
             self.assertEqual(client.get("/scans/does-not-exist").status_code, 404)
             self.assertEqual(client.get("/scans/does-not-exist/report").status_code, 404)
+
+    def test_post_scans_queues_request_when_agent_is_busy(self) -> None:
+        with TemporaryDirectory() as tmp_dir:
+            store = FileScanResultStore(Path(tmp_dir) / "scans")
+            store.create_scan(
+                container="moodle",
+                host="",
+                root="/bitnami/moodle",
+                config_path="/etc/scanner.yml",
+                agent_id="default",
+                status="running",
+            )
+            runner = _FakeRunner()
+            app = create_app(
+                store=store,
+                loader=ResultLoader(),
+                runner=runner,
+                agent_client=_FakeAgentClient(),
+                agents_config_path=Path(tmp_dir) / "missing-agents.yml",
+            )
+            client = TestClient(app)
+
+            response = client.post(
+                "/scans",
+                data={
+                    "container": "moodle",
+                    "host": "http://127.0.0.1:8080",
+                    "root": "/bitnami/moodle",
+                    "config_path": "/etc/scanner.yml",
+                    "label": "Queued job",
+                },
+                follow_redirects=False,
+            )
+
+            self.assertEqual(response.status_code, 303)
+            self.assertEqual(runner.started, [])
+            queued = [record for record in store.list_scans() if record.label == "Queued job"][0]
+            self.assertEqual(queued.status, "queued")
+            self.assertIsNone(queued.started_at)
 
     def test_dashboard_shows_six_recent_scans(self) -> None:
         with TemporaryDirectory() as tmp_dir:

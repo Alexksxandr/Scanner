@@ -17,8 +17,25 @@ class WebAdminRoutesTests(TestCase):
         with TemporaryDirectory() as tmp_dir:
             base_dir = Path(tmp_dir)
             scanner_path, agents_path = _write_config_pair(base_dir)
+            store = FileScanResultStore(base_dir / "scans")
+            running = store.create_scan(
+                container="moodle",
+                host="",
+                root="/bitnami/moodle",
+                config_path=str(scanner_path),
+                agent_id="local",
+                status="running",
+            )
+            store.create_scan(
+                container="moodle",
+                host="",
+                root="/bitnami/moodle",
+                config_path=str(scanner_path),
+                agent_id="local",
+                status="queued",
+            )
             app = create_app(
-                store=FileScanResultStore(base_dir / "scans"),
+                store=store,
                 agents_config_path=agents_path,
                 scanner_config_path=scanner_path,
             )
@@ -29,6 +46,10 @@ class WebAdminRoutesTests(TestCase):
             self.assertIn("Local Agent", page.text)
             self.assertIn("not checked", page.text)
             self.assertIn("token_file: /run/secrets/local.token", page.text)
+            self.assertIn("Busy", page.text)
+            self.assertIn(running.scan_id, page.text)
+            self.assertIn("<th>Queued</th>", page.text)
+            self.assertIn("<td><strong>1</strong></td>", page.text)
 
             local = app.state.agent_registry.get_agent("local")
             remote = app.state.agent_registry.get_agent("remote")

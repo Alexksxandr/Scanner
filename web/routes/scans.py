@@ -9,6 +9,7 @@ from fastapi import APIRouter, Request
 from fastapi.responses import RedirectResponse
 
 from web.schemas import ResultSummary, ScanRecord
+from web.services.agent_busy import create_scan_request
 from web.services.agent_registry import AgentConfig, AgentHealth, AgentRegistryError
 
 router = APIRouter()
@@ -136,8 +137,9 @@ async def create_scan(request: Request):
             status_code=400 if is_misconfigured else 502,
         )
 
-    record = request.app.state.store.create_scan(
-        container=container,
+    record = create_scan_request(
+        request.app.state.store,
+        cms_container_id=container,
         host=host,
         root=root,
         config_path=config_path,
@@ -146,7 +148,8 @@ async def create_scan(request: Request):
         agent_name=agent.name,
         agent_base_url=agent.base_url,
     )
-    request.app.state.runner.start_scan(record)
+    if record.status == "running":
+        request.app.state.runner.start_scan(record)
     return RedirectResponse(
         url=request.url_for("scan_detail", scan_id=record.scan_id),
         status_code=303,

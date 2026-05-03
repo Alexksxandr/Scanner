@@ -1,15 +1,18 @@
 from __future__ import annotations
 
 import os
+from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
-from web.routes import admin, reports, scans
+from web.routes import admin, reports, scans, schedules
 from web.services import AgentRegistry, FileScanResultStore, ResultLoader, ScannerAgentClient, ScannerAgentRunner
 from web.services.agent_registry import DEFAULT_AGENTS_CONFIG_PATH
+from web.services.schedule_runner import ScheduleRunner
+from web.services.schedules import FileScheduleStore
 
 
 def create_app(
@@ -24,6 +27,9 @@ def create_app(
     agents_config_path: str | Path | None = None,
     scanner_config_path: str | Path | None = None,
     scanner_config_overrides_dir: str | Path | None = None,
+    schedule_store: FileScheduleStore | None = None,
+    schedule_runner: ScheduleRunner | None = None,
+    enable_schedule_runner: bool | None = None,
 ) -> FastAPI:
     project_root = Path(__file__).resolve().parents[1]
     templates = Jinja2Templates(directory=str(project_root / "web" / "templates"))
@@ -64,8 +70,30 @@ def create_app(
         scanner_config_overrides_dir=resolved_scanner_config_overrides_dir,
         async_mode=True,
     )
+    resolved_schedule_store = schedule_store or FileScheduleStore(resolved_store.base_dir.parent / "schedules")
+    resolved_schedule_runner = schedule_runner or ScheduleRunner(
+        schedule_store=resolved_schedule_store,
+        scan_store=resolved_store,
+        runner=resolved_runner,
+        agent_registry=resolved_agent_registry,
+        scanner_config_path=resolved_scanner_config_path,
+    )
+    should_start_schedule_runner = (
+        _env_flag("SCANNER_ENABLE_SCHEDULE_RUNNER", default=True)
+        if enable_schedule_runner is None
+        else enable_schedule_runner
+    )
 
-    app = FastAPI(title="CMS Security Scanner")
+    @asynccontextmanager
+    async def lifespan(app: FastAPI):
+        if app.state.enable_schedule_runner:
+            app.state.schedule_runner.start()
+        try:
+            yield
+        finally:
+            app.state.schedule_runner.stop()
+
+    app = FastAPI(title="CMS Security Scanner", lifespan=lifespan)
     app.state.project_root = project_root
     app.state.templates = templates
     app.state.scanner_config_path = resolved_scanner_config_path
@@ -79,10 +107,15 @@ def create_app(
     app.state.agent_registry = resolved_agent_registry
     app.state.agent_base_url = resolved_agent_base_url
     app.state.runner = resolved_runner
+    app.state.schedule_store = resolved_schedule_store
+    app.state.schedule_runner = resolved_schedule_runner
+    app.state.enable_schedule_runner = should_start_schedule_runner
+
     app.mount("/static", StaticFiles(directory=str(project_root / "web" / "static")), name="static")
     app.include_router(scans.router)
     app.include_router(reports.router)
     app.include_router(admin.router)
+    app.include_router(schedules.router)
     return app
 
 
@@ -91,6 +124,13 @@ def _resolve_app_path(value: str | Path | None, *, default: Path, project_root: 
     if not path.is_absolute():
         path = project_root / path
     return path.resolve()
+
+
+def _env_flag(name: str, *, default: bool) -> bool:
+    value = os.environ.get(name)
+    if value is None:
+        return default
+    return value.strip().lower() not in {"0", "false", "no", "off", ""}
 
 
 app = create_app()

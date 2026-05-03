@@ -7,8 +7,11 @@ from urllib.parse import parse_qs
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import FileResponse
 
+from web.models import AuditRequest
+from web.services.agent_busy import get_agent_current_request
 from web.services.agent_health import AgentHealthCheckResult, check_agents_health
 from web.services.agent_registry import AgentConfig, AgentRegistry, load_agents_from_text
+from web.services.scan_queue import get_agent_queued_count
 from web.services.config_editor import (
     ConfigValidationResult,
     backup_config,
@@ -343,7 +346,12 @@ def _agents_status_context(
 ) -> dict[str, Any]:
     result_by_id = {result.agent.id: result for result in health_results or []}
     agents = [
-        _agent_status_view(agent, health_result=result_by_id.get(agent.id))
+        _agent_status_view(
+            agent,
+            health_result=result_by_id.get(agent.id),
+            current_request=get_agent_current_request(request.app.state.store, agent.id),
+            queued_count=get_agent_queued_count(request.app.state.store, agent.id),
+        )
         for agent in request.app.state.agent_registry.all()
     ]
     return {
@@ -357,6 +365,8 @@ def _agent_status_view(
     agent: AgentConfig,
     *,
     health_result: AgentHealthCheckResult | None,
+    current_request: AuditRequest | None,
+    queued_count: int,
 ) -> dict[str, Any]:
     token_sources = _token_sources(agent)
     warnings: list[str] = []
@@ -391,6 +401,9 @@ def _agent_status_view(
         "description": agent.description,
         "token_source": _token_source_label(token_sources),
         "warnings": warnings,
+        "busy": current_request is not None,
+        "current_request": current_request,
+        "queued_count": queued_count,
         "health": health,
     }
 
@@ -447,6 +460,10 @@ def _apply_agent_registry(request: Request, registry: AgentRegistry) -> None:
         runner.agent_registry = registry
     if hasattr(runner, "default_agent_base_url"):
         runner.default_agent_base_url = default_agent.base_url
+
+    schedule_runner = getattr(request.app.state, "schedule_runner", None)
+    if hasattr(schedule_runner, "agent_registry"):
+        schedule_runner.agent_registry = registry
 
 
 def _scanner_config_path(request: Request) -> Path:

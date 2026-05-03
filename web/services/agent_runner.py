@@ -12,6 +12,7 @@ from web.schemas import ScanRecord
 from web.services.result_store import FileScanResultStore
 from web.services.scanner_agent_client import ScannerAgentClient, ScannerAgentClientError
 from web.services.scanner_config_store import find_scanner_config_for_agent
+from web.services.scan_queue import dispatch_next_request_for_agent
 
 logger = logging.getLogger("web.agent_runner")
 
@@ -65,6 +66,14 @@ class ScannerAgentRunner:
         if record is None:
             raise FileNotFoundError(f"Scan record not found: {scan_id}")
 
+        record = self.store.update_scan(
+            scan_id,
+            status="running",
+            started_at=record.started_at or _utc_now(),
+            finished_at=None,
+            exit_code=None,
+            error_message=None,
+        )
         self.store.ensure_log_files(record)
         agent_target = record.agent_base_url or self.default_agent_base_url or "configured scanner-agent"
         self._append_log(record.stdout_log_path, f"Submitting scan {scan_id} to scanner-agent {agent_target}")
@@ -81,11 +90,12 @@ class ScannerAgentRunner:
             if not agent_job_id:
                 raise ScannerAgentClientError("Scanner agent did not return job_id")
 
-            status = _normalize_status(created.get("status"))
+            agent_status = _normalize_status(created.get("status"))
+            status = "running" if agent_status == "queued" else agent_status
             changes: dict[str, Any] = {
                 "status": status,
                 "agent_job_id": agent_job_id,
-                "started_at": None,
+                "started_at": record.started_at,
                 "finished_at": None,
                 "exit_code": None,
                 "error_message": None,
@@ -96,32 +106,32 @@ class ScannerAgentRunner:
                 scan_id,
                 **changes,
             )
-            self._append_log(record.stdout_log_path, f"Created agent job {agent_job_id} with status {status}")
+            self._append_log(record.stdout_log_path, f"Created agent job {agent_job_id} with status {agent_status}")
 
             while True:
                 status_payload = self._client_for_record(record).get_job_status(agent_job_id)
-                status = _normalize_status(status_payload.get("status"))
+                agent_status = _normalize_status(status_payload.get("status"))
                 error_message = _optional_text(status_payload.get("error"))
                 started_at = _optional_text(status_payload.get("started_at"))
                 finished_at = _optional_text(status_payload.get("finished_at"))
 
-                if status in {"queued", "running"}:
-                    record = self.store.update_scan(
-                        scan_id,
-                        status=status,
-                        started_at=started_at,
-                        finished_at=None,
-                        error_message=None,
-                    )
-                    self._append_log(record.stdout_log_path, f"Agent job {agent_job_id} status -> {status}")
-                    time.sleep(self.poll_interval_seconds)
-                    continue
-
-                if status == "finished":
+                if agent_status in {"queued", "running"}:
                     record = self.store.update_scan(
                         scan_id,
                         status="running",
-                        started_at=started_at,
+                        started_at=started_at or record.started_at,
+                        finished_at=None,
+                        error_message=None,
+                    )
+                    self._append_log(record.stdout_log_path, f"Agent job {agent_job_id} status -> {agent_status}")
+                    time.sleep(self.poll_interval_seconds)
+                    continue
+
+                if agent_status == "finished":
+                    record = self.store.update_scan(
+                        scan_id,
+                        status="running",
+                        started_at=started_at or record.started_at,
                         finished_at=None,
                         error_message=None,
                     )
@@ -135,34 +145,38 @@ class ScannerAgentRunner:
                     updated = self.store.update_scan(
                         scan_id,
                         status="finished",
-                        started_at=started_at,
+                        started_at=started_at or record.started_at,
                         finished_at=finished_at or _utc_now(),
                         error_message=None,
                     )
                     self._append_log(updated.stdout_log_path, f"Agent job {agent_job_id} finished successfully")
+                    self._dispatch_next_for_agent(updated)
                     return updated
 
-                if status == "failed":
+                if agent_status == "failed":
                     updated = self.store.update_scan(
                         scan_id,
                         status="failed",
-                        started_at=started_at,
+                        started_at=started_at or record.started_at,
                         finished_at=finished_at or _utc_now(),
                         error_message=error_message or "Scanner agent job failed.",
                     )
                     self._append_log(updated.stderr_log_path, updated.error_message or "Scanner agent job failed")
+                    self._dispatch_next_for_agent(updated)
                     return updated
 
         except Exception as exc:
             message = f"{type(exc).__name__}: {exc}"
             logger.warning("Agent-backed scan %s failed: %s", scan_id, message)
             self._append_log(record.stderr_log_path, message)
-            return self.store.update_scan(
+            updated = self.store.update_scan(
                 scan_id,
                 status="failed",
                 finished_at=_utc_now(),
                 error_message=message,
             )
+            self._dispatch_next_for_agent(updated)
+            return updated
         finally:
             with self._lock:
                 current_thread = threading.current_thread()
@@ -233,6 +247,14 @@ class ScannerAgentRunner:
             except Exception as exc:
                 raise ScannerAgentClientError(f"Failed to read scanner config snapshot {path}: {exc}") from exc
         return None
+
+    def _dispatch_next_for_agent(self, record: ScanRecord) -> None:
+        if not record.agent_id:
+            return
+        try:
+            dispatch_next_request_for_agent(self.store, self, record.agent_id)
+        except Exception as exc:
+            logger.warning("Failed to dispatch next queued scan for agent %s: %s", record.agent_id, exc)
 
     @staticmethod
     def _append_log(raw_path: str | None, message: str) -> None:

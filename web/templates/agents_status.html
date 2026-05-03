@@ -8,7 +8,7 @@
         <h1>Agents status</h1>
       </div>
       <form method="post" action="{{ request.url_for('check_agents_status') }}">
-        <button type="submit" class="button button-primary">Проверить agents</button>
+        <button type="submit" class="button button-primary">Check agents</button>
       </form>
     </div>
 
@@ -23,6 +23,9 @@
             <th>Agent</th>
             <th>URL</th>
             <th>Token source</th>
+            <th>Busy</th>
+            <th>Current request</th>
+            <th>Queued</th>
             <th>Health</th>
             <th>HTTP</th>
             <th>Response</th>
@@ -43,6 +46,19 @@
               </td>
               <td><code>{{ agent.base_url }}</code></td>
               <td>{{ agent.token_source }}</td>
+              <td>
+                <span class="status-badge {{ 'status-running' if agent.busy else 'status-completed' }}">
+                  {{ 'Busy' if agent.busy else 'Free' }}
+                </span>
+              </td>
+              <td>
+                {% if agent.current_request %}
+                  <code>{{ agent.current_request.id }}</code>
+                {% else %}
+                  <span class="muted">n/a</span>
+                {% endif %}
+              </td>
+              <td><strong>{{ agent.queued_count }}</strong></td>
               <td>
                 <span class="status-badge {{ agent.health.status_class }}">{{ agent.health.status }}</span>
                 {% if agent.health.response_time_ms is not none %}

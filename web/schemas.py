@@ -3,7 +3,7 @@ from __future__ import annotations
 from dataclasses import asdict, dataclass, field, replace
 from typing import Any
 
-SCAN_STATUSES: tuple[str, ...] = ("queued", "running", "finished", "failed", "completed", "pending")
+SCAN_STATUSES: tuple[str, ...] = ("queued", "running", "finished", "failed", "completed", "cancelled", "pending")
 
 
 @dataclass(frozen=True)

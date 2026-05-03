@@ -542,6 +542,50 @@ h3 {
   box-shadow: none;
 }
 
+.schedule-editor {
+  max-width: none;
+  margin-bottom: 22px;
+}
+
+.scan-form .schedule-containers-input {
+  min-height: 88px;
+  max-height: 150px;
+  resize: vertical;
+  white-space: pre-wrap;
+}
+
+.schedule-delete-form {
+  margin-top: 12px;
+}
+
+.schedule-table {
+  min-width: 760px;
+}
+
+.schedule-table .selected-row {
+  background: rgba(30, 79, 116, 0.10);
+}
+
+.schedule-time {
+  width: 150px;
+  font-weight: 700;
+}
+
+.schedule-slot-link {
+  display: block;
+  min-height: 42px;
+  color: inherit;
+}
+
+.schedule-slot-groups {
+  display: grid;
+  gap: 8px;
+}
+
+.schedule-slot-group {
+  overflow-wrap: anywhere;
+}
+
 .empty-state {
   padding: 24px;
   border-radius: 22px;

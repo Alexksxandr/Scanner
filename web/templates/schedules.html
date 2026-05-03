@@ -1,0 +1,86 @@
+{% extends "base.html" %}
+
+{% block content %}
+  <section class="section">
+    <div class="section-heading">
+      <div>
+        <p class="eyebrow">Daily plan</p>
+        <h1>Scan schedules</h1>
+      </div>
+    </div>
+
+    {% if message %}
+      <div class="alert alert-success">{{ message }}</div>
+    {% endif %}
+
+    {% if slot_form %}
+      <article class="form-card schedule-editor" id="schedule-editor">
+        <div class="section-heading compact-heading">
+          <div>
+            <p class="eyebrow">Slot</p>
+            <h2>{{ slot_form.time_slot }}</h2>
+          </div>
+          <a class="button button-secondary" href="{{ request.url_for('schedules') }}">Cancel</a>
+        </div>
+
+        <form method="post" action="{{ request.url_for('save_schedule_slot', time_slot=slot_form.time_slot) }}" class="scan-form">
+          {% for agent in agents %}
+            <label>
+              <span>{{ agent.id }}</span>
+              <textarea
+                class="schedule-containers-input"
+                name="containers__{{ agent.id }}"
+                placeholder="cms-container-1&#10;cms-container-2"
+              >{{ slot_form["values"].get(agent.id, "") }}</textarea>
+            </label>
+          {% endfor %}
+
+          <div class="form-actions">
+            <button type="submit" class="button button-primary">Save</button>
+            <a class="button button-secondary" href="{{ request.url_for('schedules') }}">Cancel</a>
+          </div>
+        </form>
+
+        <form method="post" action="{{ request.url_for('delete_schedule_slot', time_slot=slot_form.time_slot) }}" class="schedule-delete-form">
+          <button type="submit" class="button button-ghost">Clear slot</button>
+        </form>
+      </article>
+    {% endif %}
+
+    <div class="table-shell schedule-table-shell">
+      <table class="data-table schedule-table">
+        <thead>
+          <tr>
+            <th>Time</th>
+            <th>Scans</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for slot in slots %}
+            <tr class="{% if slot.time_slot == selected_slot %}selected-row{% endif %}" data-slot-row="{{ slot.time_slot }}">
+              <td class="schedule-time">
+                <a href="{{ request.url_for('schedules') }}?slot={{ slot.time_slot }}#schedule-editor">{{ slot.time_slot }}</a>
+              </td>
+              <td>
+                <a class="schedule-slot-link" href="{{ request.url_for('schedules') }}?slot={{ slot.time_slot }}#schedule-editor">
+                  {% if slot.is_empty %}
+                    <span class="muted">+ Add</span>
+                  {% else %}
+                    <div class="schedule-slot-groups">
+                      {% for group in slot.groups %}
+                        <div class="schedule-slot-group">
+                          <strong>{{ group.server_id }}:</strong>
+                          <span>{{ group.containers|join(", ") }}</span>
+                        </div>
+                      {% endfor %}
+                    </div>
+                  {% endif %}
+                </a>
+              </td>
+            </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </section>
+{% endblock %}
