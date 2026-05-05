@@ -1,10 +1,13 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import io
 import os
 from pathlib import Path, PurePosixPath
 import posixpath
+import shlex
 import subprocess
+import tarfile
 from typing import Iterable, Protocol
 
 
@@ -145,6 +148,7 @@ class DockerFilesystemAdapter:
     def __init__(self, container_name: str, docker_cmd: str = "docker"):
         self.container_name = str(container_name).strip()
         self.docker_cmd = docker_cmd
+        self._size_cache: dict[str, int] = {}
 
     def exists(self, path: str) -> bool:
         return self._test("-e", path)
@@ -160,6 +164,42 @@ class DockerFilesystemAdapter:
 
     def read_text(self, path: str, encoding: str = "utf-8", errors: str = "ignore") -> str:
         return self.read_bytes(path).decode(encoding, errors=errors)
+
+    def read_texts(self, paths: Iterable[str], encoding: str = "utf-8", errors: str = "ignore") -> Iterable[tuple[str, str]]:
+        normalized = [normalize_container_path(path) for path in paths]
+        for chunk in _chunked_paths(normalized):
+            yield from self._read_texts_chunk(chunk, encoding=encoding, errors=errors)
+
+    def _read_texts_chunk(self, paths: list[str], *, encoding: str, errors: str) -> Iterable[tuple[str, str]]:
+        if not paths:
+            return
+        relative_paths = [path.lstrip("/") for path in paths]
+        proc = self._run(["tar", "-cf", "-", "-C", "/", *relative_paths], text=False)
+        if proc.returncode != 0:
+            for path in paths:
+                try:
+                    yield path, self.read_text(path, encoding=encoding, errors=errors)
+                except Exception:
+                    continue
+            return
+
+        data = proc.stdout if isinstance(proc.stdout, bytes) else str(proc.stdout or "").encode("utf-8", errors="replace")
+        try:
+            with tarfile.open(fileobj=io.BytesIO(data), mode="r:*") as archive:
+                for member in archive.getmembers():
+                    if not member.isfile():
+                        continue
+                    fh = archive.extractfile(member)
+                    if fh is None:
+                        continue
+                    target_path = normalize_container_path("/" + member.name)
+                    yield target_path, fh.read().decode(encoding, errors=errors)
+        except Exception:
+            for path in paths:
+                try:
+                    yield path, self.read_text(path, encoding=encoding, errors=errors)
+                except Exception:
+                    continue
 
     def read_bytes(self, path: str, max_bytes: int | None = None) -> bytes:
         target = normalize_container_path(path)
@@ -221,6 +261,87 @@ class DockerFilesystemAdapter:
                 filenames=sorted(set(filenames_by_parent.get(dirpath, []))),
             )
 
+    def find_files_containing_any(
+        self,
+        root: str,
+        *,
+        extensions: frozenset[str],
+        excluded_dirs: frozenset[str],
+        max_file_size_bytes: int | None,
+        tokens: frozenset[str],
+    ) -> Iterable[tuple[str, str, int]]:
+        root_path = normalize_container_path(root)
+        normalized_extensions = sorted({str(ext or "").strip().lower() for ext in extensions if str(ext or "").strip()})
+        normalized_tokens = sorted({str(token or "").strip() for token in tokens if str(token or "").strip()})
+        if not normalized_extensions or not normalized_tokens:
+            return
+
+        script = _build_container_prefilter_script(
+            extensions=normalized_extensions,
+            excluded_dirs=sorted(str(item) for item in excluded_dirs if str(item or "").strip()),
+            max_file_size_bytes=max_file_size_bytes,
+            tokens=normalized_tokens,
+        )
+        proc = self._run(["sh", "-c", script, "sh", root_path], text=True)
+        if proc.returncode != 0:
+            return
+
+        for raw_line in str(proc.stdout or "").splitlines():
+            if "\t" not in raw_line:
+                continue
+            raw_size, raw_path = raw_line.split("\t", 1)
+            try:
+                size = int(str(raw_size).strip())
+            except ValueError:
+                continue
+            if size < 0:
+                continue
+            item_path = normalize_container_path(raw_path)
+            rel_path = relpath_target(item_path, root_path)
+            if rel_path is None:
+                continue
+            self._size_cache[item_path] = size
+            yield item_path, rel_path, size
+
+    def find_web_shell_strong_candidates(
+        self,
+        root: str,
+        *,
+        extensions: frozenset[str],
+        excluded_dirs: frozenset[str],
+        max_file_size_bytes: int | None,
+    ) -> Iterable[tuple[str, str, int]]:
+        root_path = normalize_container_path(root)
+        normalized_extensions = sorted({str(ext or "").strip().lower() for ext in extensions if str(ext or "").strip()})
+        if not normalized_extensions:
+            return
+
+        script = _build_container_web_shell_prefilter_script(
+            extensions=normalized_extensions,
+            excluded_dirs=sorted(str(item) for item in excluded_dirs if str(item or "").strip()),
+            max_file_size_bytes=max_file_size_bytes,
+        )
+        proc = self._run(["sh", "-c", script, "sh", root_path], text=True)
+        if proc.returncode != 0:
+            return
+
+        for raw_line in str(proc.stdout or "").splitlines():
+            if "\t" not in raw_line:
+                continue
+            raw_size, raw_path = raw_line.split("\t", 1)
+            try:
+                size = int(str(raw_size).strip())
+            except ValueError:
+                continue
+            if size < 0:
+                continue
+            item_path = normalize_container_path(raw_path)
+            rel_path = relpath_target(item_path, root_path)
+            if rel_path is None:
+                continue
+            self._size_cache[item_path] = size
+            yield item_path, rel_path, size
+
     def stat_mode(self, path: str) -> int | None:
         proc = self._run(["stat", "-c", "%a", normalize_container_path(path)], text=True)
         if proc.returncode != 0:
@@ -234,7 +355,11 @@ class DockerFilesystemAdapter:
             return None
 
     def stat_size(self, path: str) -> int | None:
-        proc = self._run(["stat", "-c", "%s", normalize_container_path(path)], text=True)
+        target = normalize_container_path(path)
+        cached = self._size_cache.get(target)
+        if cached is not None:
+            return cached
+        proc = self._run(["stat", "-c", "%s", target], text=True)
         if proc.returncode != 0:
             return None
         text = str(proc.stdout or "").strip().splitlines()
@@ -256,6 +381,104 @@ class DockerFilesystemAdapter:
             capture_output=True,
             text=text,
         )
+
+
+def _build_container_prefilter_script(
+    *,
+    extensions: list[str],
+    excluded_dirs: list[str],
+    max_file_size_bytes: int | None,
+    tokens: list[str],
+) -> str:
+    name_expr = _or_find_expr(f"-name {shlex.quote(f'*{ext}')}" for ext in extensions)
+    prune_expr = _or_find_expr(f"-name {shlex.quote(name)}" for name in excluded_dirs)
+    grep_args = " ".join(f"-e {shlex.quote(token)}" for token in tokens)
+
+    find_parts = ['find "$root"']
+    if prune_expr:
+        find_parts.append(f"\\( -type d {prune_expr} -prune \\) -o")
+    find_parts.append(f"-type f {name_expr}")
+    if max_file_size_bytes is not None:
+        find_parts.append(f"-size -{int(max_file_size_bytes) + 1}c")
+    find_parts.append("-print")
+    find_command = " ".join(find_parts)
+
+    return (
+        'root="$1"; '
+        f"{find_command} | "
+        "while IFS= read -r p; do "
+        f"if grep -I -i -F -q {grep_args} -- \"$p\" 2>/dev/null; then "
+        "size=$(stat -c %s -- \"$p\" 2>/dev/null || wc -c < \"$p\" 2>/dev/null || printf 0); "
+        "printf \"%s\\t%s\\n\" \"$size\" \"$p\"; "
+        "fi; "
+        "done"
+    )
+
+
+def _build_container_web_shell_prefilter_script(
+    *,
+    extensions: list[str],
+    excluded_dirs: list[str],
+    max_file_size_bytes: int | None,
+) -> str:
+    find_command = _build_container_find_command(
+        extensions=extensions,
+        excluded_dirs=excluded_dirs,
+        max_file_size_bytes=max_file_size_bytes,
+        print_results=False,
+    )
+    return (
+        'root="$1"; '
+        "trigger='(^|[^[:alnum:]_])(eval|assert|create_function|call_user_func|call_user_func_array|system|exec|shell_exec|passthru|proc_open|popen|preg_replace|move_uploaded_file|base64_decode|gzinflate|gzuncompress|str_rot13)[[:space:]]*\\(|\\$_(GET|POST|REQUEST|COOKIE|FILES)|/dev/tcp|mkfifo'; "
+        f"{find_command} -exec grep -I -i -E -l -- \"$trigger\" {{}} + | "
+        "while IFS= read -r p; do "
+        "size=$(stat -c %s -- \"$p\" 2>/dev/null || wc -c < \"$p\" 2>/dev/null || printf 0); "
+        "printf \"%s\\t%s\\n\" \"$size\" \"$p\"; "
+        "done"
+    )
+
+
+def _or_find_expr(parts: Iterable[str]) -> str:
+    values = [part for part in parts if part]
+    if not values:
+        return ""
+    return "\\( " + " -o ".join(values) + " \\)"
+
+
+def _build_container_find_command(
+    *,
+    extensions: list[str],
+    excluded_dirs: list[str],
+    max_file_size_bytes: int | None,
+    print_results: bool = True,
+) -> str:
+    name_expr = _or_find_expr(f"-name {shlex.quote(f'*{ext}')}" for ext in extensions)
+    prune_expr = _or_find_expr(f"-name {shlex.quote(name)}" for name in excluded_dirs)
+
+    find_parts = ['find "$root"']
+    if prune_expr:
+        find_parts.append(f"\\( -type d {prune_expr} -prune \\) -o")
+    find_parts.append(f"-type f {name_expr}")
+    if max_file_size_bytes is not None:
+        find_parts.append(f"-size -{int(max_file_size_bytes) + 1}c")
+    if print_results:
+        find_parts.append("-print")
+    return " ".join(find_parts)
+
+
+def _chunked_paths(paths: list[str], *, chunk_size: int = 100, max_command_chars: int = 20000) -> Iterable[list[str]]:
+    chunk: list[str] = []
+    command_chars = 0
+    for path in paths:
+        path_chars = len(path) + 1
+        if chunk and (len(chunk) >= chunk_size or command_chars + path_chars > max_command_chars):
+            yield chunk
+            chunk = []
+            command_chars = 0
+        chunk.append(path)
+        command_chars += path_chars
+    if chunk:
+        yield chunk
 
 
 def _has_windows_drive(text: str) -> bool:

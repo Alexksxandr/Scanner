@@ -1,7 +1,7 @@
 {% extends "base.html" %}
 
 {% block content %}
-  <section class="section narrow">
+  <section class="section launch-section">
     <div class="section-heading">
       <div>
         <p class="eyebrow">Agent-backed scan</p>
@@ -9,7 +9,7 @@
       </div>
     </div>
 
-    <article class="form-card">
+    <article class="form-card launch-form-card">
       <div class="inline-meta">
         <span class="status-badge status-pending">{{ agents|length }} agent{{ "" if agents|length == 1 else "s" }}</span>
         {% if selected_agent_health %}
@@ -28,8 +28,8 @@
         <div class="alert alert-error">{{ error }}</div>
       {% endif %}
 
-      <form method="post" action="{{ request.url_for('create_scan') }}" class="scan-form">
-        <label>
+      <form method="post" action="{{ request.url_for('create_scan') }}" class="scan-form launch-form">
+        <label class="field-full">
           <span>Server / Agent</span>
           <select name="agent_id" required>
             {% for agent in agents %}
@@ -60,7 +60,7 @@
           <input type="text" name="config_path" value="{{ defaults.config_path }}" placeholder="config/scanner.yml">
         </label>
 
-        <label>
+        <label class="field-full">
           <span>Label</span>
           <input type="text" name="label" value="{{ defaults.label }}" placeholder="Optional internal name">
         </label>

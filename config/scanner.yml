@@ -9,6 +9,7 @@ analyzers:
     - analyzers.engines.suspicious_files:SuspiciousFilesAnalyzer
     - analyzers.engines.file_permissions:FilePermissionsAnalyzer
     - analyzers.engines.web_exposure:WebExposureAnalyzer
+    - analyzers.web_shell:WebShellAnalyzer
     - analyzers.cms.moodle.core_vulns:CoreVulnerabilitiesAnalyzer
 
   suspicious_files:
@@ -65,6 +66,35 @@ analyzers:
           - debug.log
       wordpress:
         enabled: false
+
+  web_shell:
+    require_strong_signal: true
+    weak_only_findings: false
+    strong_signal_prefilter: true
+    max_file_size_bytes: 10485760
+    max_findings: 100
+    max_evidence_lines: 5
+    max_evidence_line_length: 300
+    enabled_extensions:
+      - ".php"
+      - ".phtml"
+      - ".php5"
+      - ".php7"
+      - ".inc"
+    exclude_directories:
+      - ".git"
+      - "node_modules"
+      - "vendor"
+      - "cache"
+      - "tmp"
+      - "temp"
+      - "logs"
+      - "backup"
+      - "backups"
+    thresholds:
+      medium: 3
+      high: 6
+      critical: 9
 
   core_vulns:
     advisory_db_path: storage/vulns/data/moodle/moodle_vulns.json
