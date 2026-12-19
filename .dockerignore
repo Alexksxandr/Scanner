@@ -27,3 +27,14 @@ tests
 
 Dockerfile*
 .dockerignore
+
+.env
+.env.*
+secrets/
+**/secrets/
+**/*.token
+**/*.key
+**/*.pem
+config/agents.yml
+config/backups/
+runtime/
