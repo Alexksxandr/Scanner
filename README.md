@@ -87,13 +87,15 @@ flowchart LR
     UI --> QB["Queue B"] --> B["Agent on host B"] --> MB["Moodle containers on B"]
 ```
 
-Copy [agents.example.yml](config/agents.example.yml) to `config/agents.yml`. Set each agent's URL and use `token_env` or `token_file` to supply its token.
+Register each agent in `config/agents.yml` with a URL reachable from the web UI. Use `token_env` or `token_file` to supply its token. See the [example registry](config/agents.example.yml) for the available fields.
 
-### Deployment guides (in Russian)
+## Deployment guides
 
-- [Run Scanner in a container](docs/containerized-scanner.md)
-- [Configure a scanner agent](docs/scanner-agent.md)
-- [Connect the web UI to multiple agents](docs/web-ui-agent-usage.md)
+| Guide | When to use it |
+| --- | --- |
+| [Run Scanner in a container](docs/containerized-scanner.md) | Run a one-off audit of a Moodle container or a mounted directory. |
+| [Configure a scanner agent](docs/scanner-agent.md) | Set up token authentication, submit a job through the API, and download reports. |
+| [Connect the web UI to multiple agents](docs/web-ui-agent-usage.md) | Start with one host, add remote agents, and schedule recurring audits. |
 
 ## Security and limitations
 
@@ -105,7 +107,7 @@ Copy [agents.example.yml](config/agents.example.yml) to `config/agents.yml`. Set
 
 ## Contributing
 
-Useful contributions include reproducible false-positive reports, tests for Moodle version matching, and English translations of the deployment guides. For a bug report, include the Moodle version, scan mode, expected behavior, and a minimal sanitized example.
+Useful contributions include reproducible false-positive reports, tests for Moodle version matching, and corrections to deployment examples. For a bug report, include the Moodle version, scan mode, expected behavior, and a minimal sanitized example.
 
 To add a check, start with the [analyzer interface](analyzers/base.py) and [Moodle rules](analyzers/cms/moodle/). Enable the analyzer in [scanner.yml](config/scanner.yml).
 

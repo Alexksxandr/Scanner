@@ -1,179 +1,181 @@
-# Scanner agent MVP
+# Configure a scanner agent
 
-`scanner-agent` - отдельный HTTP-сервис поверх scanner core. Он не запускает `python main.py` через subprocess, а вызывает общий Python entrypoint `core.scan_service.run_scan()`.
+A scanner agent runs audits in Moodle containers on one Docker host. Its HTTP API calls [the shared scan service](../core/scan_service.py) directly. Use it with an API client or [connect the web UI](web-ui-agent-usage.md) to manage queues, schedules, and reports across hosts.
 
-MVP поддерживает container mode.
+The agent supports container targets only. For a directory mounted from the host, use the [containerized CLI](containerized-scanner.md#scan-a-directory-mounted-from-the-host).
 
-Полный сценарий запуска вместе с web UI, multi-server режимом и token-auth описан в [docs/web-ui-agent-usage.md](web-ui-agent-usage.md).
+> **Restrict access to the agent.** It uses the host Docker socket to run commands inside target containers. Only trusted administrators should be able to submit scans. Set a unique token per agent and keep the API on a restricted network.
 
-В multi-server схеме каждый сервер с Moodle запускает свой `scanner-agent`. Центральный `web UI` хранит список agents в `config/agents.yml`, выбирает нужный agent перед запуском scan и обращается к API этого agent по `base_url`.
+## Build the image
 
-> Do not expose scanner-agent API to the public internet without authentication, VPN/firewall restrictions, or reverse proxy access control.
+Start in the repository root on the Docker host that runs Moodle. The examples use Linux containers and the Docker socket at `/var/run/docker.sock`.
 
-## Build
-
-```bash
+```sh
 docker build -f Dockerfile.agent -t scanner-agent-image .
+docker network create scanner-net
 ```
 
-## Run
+Create the network once per host. The web UI can use this network to reach the agent by name. The Moodle container can stay on its own network for filesystem checks.
+
+## Start the agent
+
+Choose one of the following examples. Both create a random token on first use, reuse it on later runs, and keep reports in `runtime/jobs`. Keep `secrets/local-agent.token` private. The [web UI guide](web-ui-agent-usage.md) uses the same file.
+
+### Bash
 
 ```bash
-mkdir -p runtime/jobs
+(
+  umask 077
+  mkdir -p runtime/jobs secrets
+  if [ ! -s secrets/local-agent.token ]; then
+    docker run --rm --entrypoint python scanner-agent-image \
+      -c "import secrets; print(secrets.token_hex(32))" > secrets/local-agent.token
+  fi
+)
 
-docker run --rm \
-  -p 8001:8080 \
-  -e SCANNER_AGENT_TOKEN="change-me-long-random-token" \
+export SCANNER_AGENT_TOKEN
+SCANNER_AGENT_TOKEN="$(tr -d '\r\n' < secrets/local-agent.token)"
+[[ "$SCANNER_AGENT_TOKEN" =~ [^[:space:]] ]] && docker run -d --rm \
+  --name scanner-agent \
+  --network scanner-net \
+  -p 127.0.0.1:8001:8080 \
+  -e SCANNER_AGENT_TOKEN \
   -v /var/run/docker.sock:/var/run/docker.sock \
-  -v "$(pwd)/runtime:/app/runtime" \
-  -v "$(pwd)/config/scanner.yml:/app/config/scanner.yml:ro" \
+  -v "$PWD/runtime/jobs:/app/runtime/jobs" \
+  -v "$PWD/config/scanner.yml:/app/config/scanner.yml:ro" \
   scanner-agent-image
 ```
 
-Agent использует Docker CLI внутри контейнера и Docker socket хоста, чтобы выполнять `docker exec` в целевой Moodle-контейнер.
+### Windows PowerShell
 
-Если agent находится на отдельном сервере, порт `8080` внутри контейнера нужно опубликовать на доступный для `web UI` адрес, например `http://192.0.2.50:8001`.
+Use Docker Desktop in Linux container mode. The token file uses ASCII so Windows PowerShell 5.1 does not add a UTF-16 byte order mark.
 
-## API-token
+```powershell
+New-Item -ItemType Directory -Force -Path runtime/jobs, secrets | Out-Null
+if (-not (Test-Path -LiteralPath .\secrets\local-agent.token)) {
+    $token = docker run --rm --entrypoint python scanner-agent-image -c "import secrets; print(secrets.token_hex(32))"
+    if ($LASTEXITCODE -ne 0 -or -not $token) { throw "Token generation failed" }
+    Set-Content -LiteralPath .\secrets\local-agent.token -Value $token -Encoding ASCII
+}
 
-Ожидаемый token задается переменной окружения:
+$env:SCANNER_AGENT_TOKEN = ([string](Get-Content -Raw .\secrets\local-agent.token)).Trim()
+if (-not $env:SCANNER_AGENT_TOKEN) { throw "The agent token is empty" }
 
-```text
-SCANNER_AGENT_TOKEN
+docker run -d --rm `
+  --name scanner-agent `
+  --network scanner-net `
+  -p 127.0.0.1:8001:8080 `
+  -e SCANNER_AGENT_TOKEN `
+  -v /var/run/docker.sock:/var/run/docker.sock `
+  -v "$PWD/runtime/jobs:/app/runtime/jobs" `
+  -v "$PWD/config/scanner.yml:/app/config/scanner.yml:ro" `
+  scanner-agent-image
 ```
 
-Защищенные запросы должны передавать HTTP-заголовок:
+The examples [publish the agent port](https://docs.docker.com/engine/network/port-publishing/) on the host's loopback interface at `http://127.0.0.1:8001`. Containers on `scanner-net` use `http://scanner-agent:8080`. For a UI on another machine, see [Add remote agents](web-ui-agent-usage.md#add-remote-agents).
 
-```text
-X-Scanner-Agent-Token: <token>
-```
+## Verify authentication
 
-Если `SCANNER_AGENT_TOKEN` не задан, agent работает без token-auth и пишет warning:
+The agent reads `SCANNER_AGENT_TOKEN` on each protected request and compares it with the `X-Scanner-Agent-Token` header using `hmac.compare_digest`. **An unset or blank token disables authentication.** The agent logs a warning in that case. To change a Docker environment variable, recreate the container with the new value.
 
-```text
-SCANNER_AGENT_TOKEN is not configured; scanner-agent API is running without authentication
-```
-
-Этот режим нужен только для локальной разработки.
-
-`scanner-agent` проверяет ожидаемый token при каждом защищенном запросе. Если значение `SCANNER_AGENT_TOKEN` меняется в окружении процесса, следующий запрос будет проверяться уже против нового значения. В обычном Docker-сценарии env контейнера меняется через перезапуск контейнера.
-
-## API
-
-`GET /health` открыт без token и не возвращает чувствительную информацию:
+Check the service from the Docker host. In Windows PowerShell, use `curl.exe` for the health check.
 
 ```bash
-curl http://localhost:8001/health
+curl -fsS http://127.0.0.1:8001/health
 ```
-
-Ожидаемый ответ:
 
 ```json
 {"status":"ok"}
 ```
 
-Создать scan job:
+Health checks require no token. Test authentication separately in the same shell session you used to start the agent.
+
+**Bash**
 
 ```bash
-curl -X POST http://localhost:8001/scan \
+AGENT_URL=http://127.0.0.1:8001
+curl -i "$AGENT_URL/jobs/test"
+curl -i -H "X-Scanner-Agent-Token: $SCANNER_AGENT_TOKEN" "$AGENT_URL/jobs/test"
+```
+
+**Windows PowerShell**
+
+```powershell
+$AgentUrl = "http://127.0.0.1:8001"
+curl.exe -i "$AgentUrl/jobs/test"
+curl.exe -i -H "X-Scanner-Agent-Token: $env:SCANNER_AGENT_TOKEN" "$AgentUrl/jobs/test"
+```
+
+Expect `401` for the first request and `404` for the second. The second request passes authentication, then looks up a job ID that does not exist. If both return `404`, check that the agent started with a nonempty token.
+
+## Run a scan through the API
+
+The remaining examples use Bash and the variables from the authentication check. Replace `moodle` and `/bitnami/moodle` with the name of a running container on this host and the absolute path to its Moodle installation.
+
+### Submit a job
+
+```bash
+curl -fsS -X POST "$AGENT_URL/scan" \
   -H "Content-Type: application/json" \
-  -H "X-Scanner-Agent-Token: change-me-long-random-token" \
+  -H "X-Scanner-Agent-Token: $SCANNER_AGENT_TOKEN" \
   -d '{
     "container": "moodle",
     "root": "/bitnami/moodle",
-    "host": "http://host.docker.internal:8080",
     "config_path": "/app/config/scanner.yml"
   }'
 ```
 
-Проверить статус:
-
-```bash
-curl -H "X-Scanner-Agent-Token: change-me-long-random-token" \
-  http://localhost:8001/jobs/<job_id>
-```
-
-В статусе job доступны пути к локальным артефактам agent:
+The response includes a job ID. For example, a newly accepted job might return the following JSON.
 
 ```json
-{
-  "job_id": "...",
-  "status": "finished",
-  "report_path": "/app/runtime/jobs/<job_id>/report.json",
-  "html_path": "/app/runtime/jobs/<job_id>/report.html"
-}
+{"job_id":"0cc2617c-81e8-4e68-8cbe-c4d9cac0bb51","status":"queued"}
 ```
 
-Получить результат:
+Only `container` and `root` are required. The other fields control network checks and configuration.
+
+| Optional field | Behavior |
+| --- | --- |
+| `host` | Enables web exposure checks against a host reachable from the agent. Omit it to skip those checks. |
+| `config_path` | Path to the YAML file inside the agent container. The image defaults to `/app/config/scanner.yml`. |
+| `config_text` | YAML supplied with the request. The agent saves it as `scanner.yml` in the job directory and uses it in preference to `config_path`. |
+
+### Check progress
+
+Set `JOB_ID` to the ID from your own response and repeat the status request until the job reaches `finished` or `failed`.
 
 ```bash
-curl -H "X-Scanner-Agent-Token: change-me-long-random-token" \
-  http://localhost:8001/jobs/<job_id>/result
+JOB_ID=0cc2617c-81e8-4e68-8cbe-c4d9cac0bb51
+curl -fsS -H "X-Scanner-Agent-Token: $SCANNER_AGENT_TOKEN" \
+  "$AGENT_URL/jobs/$JOB_ID"
 ```
 
-Получить HTML-отчет:
+The response includes timestamps and the job status. Check `error` if the job failed. For a finished job, `report_path` and `html_path` refer to files inside the agent container.
+
+### Download the results
 
 ```bash
-curl -H "X-Scanner-Agent-Token: change-me-long-random-token" \
-  http://localhost:8001/jobs/<job_id>/report
+mkdir -p runtime/reports
+curl -fsS -H "X-Scanner-Agent-Token: $SCANNER_AGENT_TOKEN" \
+  "$AGENT_URL/jobs/$JOB_ID/result" -o "runtime/reports/$JOB_ID.json"
+curl -fsS -H "X-Scanner-Agent-Token: $SCANNER_AGENT_TOKEN" \
+  "$AGENT_URL/jobs/$JOB_ID/report" -o "runtime/reports/$JOB_ID.html"
 ```
 
-Также доступен alias:
+The JSON response wraps the scan data in `result` alongside `job_id` and `status`. The HTML endpoint also accepts `GET /jobs/{job_id}/report/html`.
 
-```text
-GET /jobs/<job_id>/report/html
-```
+## Troubleshooting
 
-Если job еще не завершена, result/report endpoint вернет `409` со статусом job. Если HTML-файл отсутствует, report endpoint вернет `404`.
+| HTTP status | What to check |
+| --- | --- |
+| `401 Unauthorized` | `Missing scanner agent token` means the request header is absent or blank. |
+| `403 Forbidden` | `Invalid scanner agent token` means the supplied value differs from the agent's token. |
+| `404 Not Found` | Check the job ID and the selected agent. The HTML endpoint also returns this status if the report file is missing. |
+| `409 Conflict` | The job has not reached `finished`. Inspect the status and error before retrying. |
 
-## Auth errors
+## Storage and restarts
 
-Если `SCANNER_AGENT_TOKEN` задан, но запрос пришел без заголовка:
+With the bind mount shown above, the agent writes `report.json` and, when generated, `report.html` to `runtime/jobs/<job_id>/` on the host. A job that received `config_text` also has its own `scanner.yml`.
 
-```http
-401 Unauthorized
-```
+The agent keeps job status in memory. After a restart, the files remain on disk, but the API cannot look up previous job IDs. The UI can still display reports it already downloaded to `runtime/scans/<scan_id>/`.
 
-```json
-{"detail":"Missing scanner agent token"}
-```
-
-Если token неверный:
-
-```http
-403 Forbidden
-```
-
-```json
-{"detail":"Invalid scanner agent token"}
-```
-
-Сравнение token выполняется через `hmac.compare_digest`.
-
-## Результаты
-
-JSON-отчет сохраняется в:
-
-```text
-runtime/jobs/<job_id>/report.json
-```
-
-HTML-отчет сохраняется рядом:
-
-```text
-runtime/jobs/<job_id>/report.html
-```
-
-После рестарта agent-container in-memory статусы jobs теряются. Файловые отчеты остаются в примонтированном `runtime` volume.
-
-Если центральный `web UI` уже успел скачать `result.json` и `report.html`, локальный snapshot scan останется доступен в `runtime/scans/<scan_id>/` даже после рестарта agent. Если job еще не была завершена и agent потерял in-memory job store, `web UI` покажет ошибку, что agent job не найден.
-
-## Ограничения MVP
-
-- Поддерживается container mode.
-- Нужны корректные `container` и `root` внутри целевого контейнера.
-- Для `web_exposure` нужен `host`, доступный из scanner-agent container.
-- Agent использует Docker socket хоста.
-- Agent хранит статусы jobs in-memory.
-- Нет БД, очереди, пользовательской auth, scheduler и audit log.
-- Оркестрация нескольких серверов находится на стороне `web UI`: agent сам не знает про другие agents.
+The [web UI](web-ui-agent-usage.md) manages queues and schedules. Direct API requests bypass those queues. The agent has no persistent job database, individual user accounts, or audit log.
